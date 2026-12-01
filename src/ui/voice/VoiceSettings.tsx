@@ -65,8 +65,9 @@ function processingEngine(native: boolean): string {
 const QUALITY_LABELS: Readonly<Record<AudioQuality, string>> = {
   telephone: "Telephone",
   speech: "Speech",
-  music: "Music (default)",
-  musicHighQuality: "High quality",
+  music: "Music",
+  musicHighQuality: "High quality (default)",
+  studio: "Studio",
 };
 
 /** The camera tiers, in ascending order, with the words the picker shows. */

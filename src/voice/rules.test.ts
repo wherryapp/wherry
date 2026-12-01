@@ -17,6 +17,7 @@ import {
   ERLE_IDLE_DB,
   callNotice,
   DEFAULT_AUDIO_QUALITY,
+  readAudioQualityPref,
   isAudioQuality,
   keyIndexFor,
   KEYRING_SIZE,
@@ -45,8 +46,9 @@ import {
   type Ring,
 } from "./rules.js";
 
-test("audio quality: music by default, tiers validated as untrusted input, presets in bits per second", () => {
-  assert.equal(DEFAULT_AUDIO_QUALITY, "music");
+test("audio quality: high quality by default, tiers validated as untrusted input, presets in bits per second", () => {
+  assert.equal(DEFAULT_AUDIO_QUALITY, "musicHighQuality");
+  assert.equal(isAudioQuality("studio"), true);
   assert.equal(isAudioQuality("music"), true);
   assert.equal(isAudioQuality("musicHighQuality"), true);
   // A stored string that names an Object.prototype member is not a tier.
@@ -57,6 +59,18 @@ test("audio quality: music by default, tiers validated as untrusted input, prese
   assert.deepEqual(audioPresetFor("telephone"), { maxBitrate: 12_000 });
   assert.deepEqual(audioPresetFor("speech"), { maxBitrate: 24_000 });
   assert.deepEqual(audioPresetFor("musicHighQuality"), { maxBitrate: 96_000 });
+  assert.deepEqual(audioPresetFor("studio"), { maxBitrate: 128_000 });
+});
+
+test("audio quality: a stored tier counts only once the picker chose it", () => {
+  // The pre-2026-12-01 shape: a whole-object save wrote the default of the day.
+  assert.equal(readAudioQualityPref({ audioQuality: "speech" }), DEFAULT_AUDIO_QUALITY);
+  assert.equal(readAudioQualityPref({}), DEFAULT_AUDIO_QUALITY);
+  assert.equal(readAudioQualityPref({ audioQuality: "telephone", audioQualityChosen: true }), "telephone");
+  assert.equal(readAudioQualityPref({ audioQuality: "studio", audioQualityChosen: true }), "studio");
+  // Chosen but not a tier is untrusted input like any other.
+  assert.equal(readAudioQualityPref({ audioQuality: "hd", audioQualityChosen: true }), DEFAULT_AUDIO_QUALITY);
+  assert.equal(readAudioQualityPref({ audioQuality: "speech", audioQualityChosen: "yes" }), DEFAULT_AUDIO_QUALITY);
 });
 
 test("keyIndexFor wraps epochs into the keyring and never goes negative", () => {

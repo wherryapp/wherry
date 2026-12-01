@@ -396,28 +396,32 @@ export function peerFlowLine(flow: PeerFlow): string {
  * what a device sends. What it hears is whatever each peer chose, so two
  * people on different tiers each hear the other's.
  *
- * The numbers mirror livekit-client's `AudioPresets` (telephone, speech,
- * music, musicHighQuality) so this module stays free of the SDK; the
- * session hands the bitrate through as a custom preset. Music (48 kbps) is
- * the default since 2026-12-01, the maintainer's call after a browser test
- * found speech's 24 kbps audibly thin; the plan had settled on speech
- * (voice-plan.md §6) on the grounds that 24 kbps is transparent for a
- * voice. docs/voice-efficiency.md has the reasoning for why bitrate is a
- * smaller lever on power than the encoder's own complexity. A device whose
- * saved prefs already name a tier keeps it: `saveVoicePrefs` writes the
- * whole object, so anyone who changed any voice setting has "speech"
- * stored and stays on it until they pick again.
+ * The first four mirror livekit-client's `AudioPresets` (telephone, speech,
+ * music, musicHighQuality) so this module stays free of the SDK; `studio`
+ * is the bitrate of its `musicHighQualityStereo`, sent mono, because the
+ * microphone is captured mono. The session hands the bitrate through as a
+ * custom preset on both engines.
+ *
+ * **High quality (96 kbps) is the default since 2026-12-01**, the
+ * maintainer's call after a browser test found the lower tiers audibly thin
+ * (speech, 24 kbps, was the plan's default, voice-plan.md §6, and music,
+ * 48, was the default for a few hours that day). That is the honest end of
+ * what a mono voice gains from bits: Opus is generally reported transparent
+ * well below it, so `studio` is headroom for music played into a
+ * microphone, not a better voice. docs/voice-efficiency.md has why bitrate
+ * is a smaller lever on power than the encoder's own complexity.
  */
-export type AudioQuality = "telephone" | "speech" | "music" | "musicHighQuality";
+export type AudioQuality = "telephone" | "speech" | "music" | "musicHighQuality" | "studio";
 
 export const AUDIO_QUALITY_KBPS: Readonly<Record<AudioQuality, number>> = {
   telephone: 12,
   speech: 24,
   music: 48,
   musicHighQuality: 96,
+  studio: 128,
 };
 
-export const DEFAULT_AUDIO_QUALITY: AudioQuality = "music";
+export const DEFAULT_AUDIO_QUALITY: AudioQuality = "musicHighQuality";
 
 /** A stored preference is untrusted input: anything not a tier is the default. */
 export function isAudioQuality(value: unknown): value is AudioQuality {
@@ -425,6 +429,27 @@ export function isAudioQuality(value: unknown): value is AudioQuality {
     typeof value === "string" &&
     (Object.keys(AUDIO_QUALITY_KBPS) as string[]).includes(value)
   );
+}
+
+/**
+ * The tier a device's saved prefs stand for. A stored tier counts only
+ * beside `audioQualityChosen`, which `saveVoicePrefs` sets when the picker
+ * writes one. Before 2026-12-01 there was no such mark, and saving *any*
+ * voice setting wrote the whole object, the tier of the day included, so a
+ * stored "speech" is almost always an old default and not a choice (the
+ * picker is behind the per-account `voice_quality` flag). Reading those as
+ * unchosen moves them to the current default once; the price is that the
+ * rare deliberate pick made before that date is reset once too. The same
+ * shape as native-media-rules.ts's `nativeMediaChosen`.
+ */
+export function readAudioQualityPref(stored: {
+  audioQuality?: unknown;
+  audioQualityChosen?: unknown;
+}): AudioQuality {
+  if (stored.audioQualityChosen === true && isAudioQuality(stored.audioQuality)) {
+    return stored.audioQuality;
+  }
+  return DEFAULT_AUDIO_QUALITY;
 }
 
 /** livekit-client's `AudioPreset` shape (bits per second), without importing it. */

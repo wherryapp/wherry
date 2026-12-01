@@ -7,7 +7,7 @@ import { SHELL } from "../api/shell";
 import { nativeMediaDefault, readNativeMediaPref } from "./native-media-rules";
 import {
   DEFAULT_AUDIO_QUALITY,
-  isAudioQuality,
+  readAudioQualityPref,
   type AudioQuality,
   type JoinMutePreference,
 } from "./rules";
@@ -28,6 +28,8 @@ export type VoicePrefs = {
    * every other feature flag here is; see the 0021 migration's note.
    */
   audioQuality: AudioQuality;
+  /** True once the picker has written `audioQuality` (rules.ts's `readAudioQualityPref`). */
+  audioQualityChosen: boolean;
   /**
    * The microphone's three processing switches (docs/prompts/native-media-
    * plan.md §6). One setting, two implementations behind the transport seam:
@@ -106,6 +108,7 @@ const DEFAULTS: VoicePrefs = {
   micDeviceId: null,
   speakerDeviceId: null,
   audioQuality: DEFAULT_AUDIO_QUALITY,
+  audioQualityChosen: false,
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
@@ -130,9 +133,8 @@ export function loadVoicePrefs(): VoicePrefs {
       micDeviceId: typeof parsed.micDeviceId === "string" ? parsed.micDeviceId : null,
       speakerDeviceId:
         typeof parsed.speakerDeviceId === "string" ? parsed.speakerDeviceId : null,
-      audioQuality: isAudioQuality(parsed.audioQuality)
-        ? parsed.audioQuality
-        : DEFAULT_AUDIO_QUALITY,
+      audioQuality: readAudioQualityPref(parsed),
+      audioQualityChosen: parsed.audioQualityChosen === true,
       echoCancellation: parsed.echoCancellation !== false,
       noiseSuppression: parsed.noiseSuppression !== false,
       autoGainControl: parsed.autoGainControl !== false,
@@ -153,6 +155,8 @@ export function saveVoicePrefs(patch: Partial<VoicePrefs>): VoicePrefs {
   const next = { ...loadVoicePrefs(), ...patch };
   // Handing over a `nativeMedia` is choosing it, whatever the value.
   if ("nativeMedia" in patch) next.nativeMediaChosen = true;
+  // Likewise the audio tier: only the picker hands one over.
+  if ("audioQuality" in patch) next.audioQualityChosen = true;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
