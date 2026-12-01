@@ -253,11 +253,16 @@ fn camera_bitrate(height: u32) -> u64 {
   }
 }
 
-fn screen_bitrate(height: u32) -> u64 {
+/// livekit-client's `ScreenSharePresets` by height and frame rate, as the
+/// webview asks for them (transport-rules.ts's `screenRungFor`): above
+/// 15 fps a share carries twice the frames and is given the 30 fps rung's
+/// bitrate rather than having the 15 fps one spread over them.
+fn screen_bitrate(height: u32, fps: u32) -> u64 {
+  let fast = fps > 15;
   match height {
     h if h <= 360 => 400_000,
-    h if h <= 720 => 1_500_000,
-    _ => 3_000_000,
+    h if h <= 720 => if fast { 2_000_000 } else { 1_500_000 },
+    _ => if fast { 5_000_000 } else { 3_000_000 },
   }
 }
 
@@ -724,7 +729,7 @@ pub async fn voice_set_screen(app: AppHandle, args: ScreenArgs) -> VoiceResult<(
     // read it, and simulcast would only add an encode nobody subscribes to.
     simulcast: false,
     video_encoding: Some(VideoEncoding {
-      max_bitrate: screen_bitrate(height),
+      max_bitrate: screen_bitrate(height, args.max_fps),
       max_framerate: args.max_fps.max(1) as f64,
     }),
     ..Default::default()

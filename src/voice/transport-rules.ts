@@ -511,7 +511,7 @@ export function cameraCeilingFor(
  *
  * The plan's §2 audience rule, and the number is a *default to revisit on
  * the first measurement*, not a measured constraint: a screen at 1080p is
- * the single most expensive thing on the SFU (about 3 Mbps at 15 fps, per
+ * the single most expensive thing on the SFU (about 3 Mbps at 15 fps and 5 at 30, per
  * the plan's §6) and it is fanned out to everybody, so the cost is linear
  * in the audience while the benefit is not. Twelve is the same number the
  * seeded policy uses for `topLayerCallSize`, deliberately: one call size
@@ -543,6 +543,28 @@ export function screenOptionsFor(
   // A ceiling below the bottom rung, or exactly it, has nowhere to go.
   if (index <= 0) return granted;
   return { ...granted, maxHeight: SCREEN_HEIGHTS[index - 1]! };
+}
+
+/**
+ * The rung of livekit-client's `ScreenSharePresets` a screen ceiling asks
+ * for: the tallest height that fits, at 30 fps when the grant allows more
+ * than 15 and 15 otherwise. The frame rate has to be chosen here and not
+ * only capped by `maxFramerate`, because the preset's own frame rate is
+ * what goes into `getDisplayMedia`'s constraints: a 15 fps preset captured
+ * at 15 whatever the encoding allowed, and its bitrate (2.5 Mbps at 1080p)
+ * is sized for half the frames. The 30 fps rungs are 2 Mbps at 720p and
+ * 5 Mbps at 1080p; the 360p rung has no 30 fps preset and stays at 15.
+ */
+export function screenRungFor(ceiling: { maxHeight: number; maxFps: number }): {
+  height: 360 | 720 | 1080;
+  fps: 15 | 30;
+} {
+  let height: 360 | 720 | 1080 = 360;
+  for (const rung of SCREEN_HEIGHTS) {
+    if (rung <= ceiling.maxHeight) height = rung;
+  }
+  const fps = ceiling.maxFps > 15 && height !== 360 ? 30 : 15;
+  return { height, fps };
 }
 
 /**

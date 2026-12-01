@@ -28,6 +28,7 @@ import {
   screenAudioPublish,
   SCREEN_AUDIO_BITRATE,
   screenOptionsFor,
+  screenRungFor,
   screenSourceKind,
   tileRect,
   tileReportKey,
@@ -417,6 +418,22 @@ describe("publishErrorMessage", () => {
   it("has a sentence for anything it does not recognise", () => {
     assert.equal(publishErrorMessage("boom", "camera"), "The camera could not be started.");
     assert.equal(publishErrorMessage("boom", "screen"), "The screen could not be shared.");
+  });
+});
+
+describe("screenRungFor", () => {
+  it("asks for 30 fps when the grant allows more than 15, so capture is not held at 15", () => {
+    assert.deepEqual(screenRungFor({ maxHeight: 1080, maxFps: 30 }), { height: 1080, fps: 30 });
+    assert.deepEqual(screenRungFor({ maxHeight: 720, maxFps: 30 }), { height: 720, fps: 30 });
+    assert.deepEqual(screenRungFor({ maxHeight: 1080, maxFps: 20 }), { height: 1080, fps: 30 });
+  });
+  it("stays at 15 fps under a 15 fps grant", () => {
+    assert.deepEqual(screenRungFor({ maxHeight: 1080, maxFps: 15 }), { height: 1080, fps: 15 });
+  });
+  it("picks the tallest rung that fits, and 360p has no 30 fps rung", () => {
+    assert.deepEqual(screenRungFor({ maxHeight: 900, maxFps: 30 }), { height: 720, fps: 30 });
+    assert.deepEqual(screenRungFor({ maxHeight: 360, maxFps: 30 }), { height: 360, fps: 15 });
+    assert.deepEqual(screenRungFor({ maxHeight: 200, maxFps: 30 }), { height: 360, fps: 15 });
   });
 });
 

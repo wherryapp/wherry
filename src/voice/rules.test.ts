@@ -45,8 +45,8 @@ import {
   type Ring,
 } from "./rules.js";
 
-test("audio quality: speech by default, tiers validated as untrusted input, presets in bits per second", () => {
-  assert.equal(DEFAULT_AUDIO_QUALITY, "speech");
+test("audio quality: music by default, tiers validated as untrusted input, presets in bits per second", () => {
+  assert.equal(DEFAULT_AUDIO_QUALITY, "music");
   assert.equal(isAudioQuality("music"), true);
   assert.equal(isAudioQuality("musicHighQuality"), true);
   // A stored string that names an Object.prototype member is not a tier.

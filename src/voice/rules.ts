@@ -398,11 +398,15 @@ export function peerFlowLine(flow: PeerFlow): string {
  *
  * The numbers mirror livekit-client's `AudioPresets` (telephone, speech,
  * music, musicHighQuality) so this module stays free of the SDK; the
- * session hands the bitrate through as a custom preset. Speech is the
- * default the plan settled on (voice-plan.md §6): 24 kbps is transparent
- * for a voice, and everything above it buys music fidelity at the cost of
- * data and battery -- docs/voice-efficiency.md has the reasoning for why
- * bitrate is a smaller lever on power than the encoder's own complexity.
+ * session hands the bitrate through as a custom preset. Music (48 kbps) is
+ * the default since 2026-12-01, the maintainer's call after a browser test
+ * found speech's 24 kbps audibly thin; the plan had settled on speech
+ * (voice-plan.md §6) on the grounds that 24 kbps is transparent for a
+ * voice. docs/voice-efficiency.md has the reasoning for why bitrate is a
+ * smaller lever on power than the encoder's own complexity. A device whose
+ * saved prefs already name a tier keeps it: `saveVoicePrefs` writes the
+ * whole object, so anyone who changed any voice setting has "speech"
+ * stored and stays on it until they pick again.
  */
 export type AudioQuality = "telephone" | "speech" | "music" | "musicHighQuality";
 
@@ -413,7 +417,7 @@ export const AUDIO_QUALITY_KBPS: Readonly<Record<AudioQuality, number>> = {
   musicHighQuality: 96,
 };
 
-export const DEFAULT_AUDIO_QUALITY: AudioQuality = "speech";
+export const DEFAULT_AUDIO_QUALITY: AudioQuality = "music";
 
 /** A stored preference is untrusted input: anything not a tier is the default. */
 export function isAudioQuality(value: unknown): value is AudioQuality {

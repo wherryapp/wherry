@@ -53,6 +53,7 @@ import {
   screenAudioCapture,
   screenAudioPublish,
   screenOptionsFor,
+  screenRungFor,
   transportEndFor,
   userIdFromMetadata,
   volumeKey,
@@ -165,17 +166,16 @@ function simulcastLayersFor(
   );
 }
 
+/** The SDK preset for `screenRungFor`'s answer (transport-rules.ts). */
 function screenPresetFor(ceiling: { maxHeight: number; maxFps: number }): VideoPreset {
-  const ladder: VideoPreset[] = [
-    ScreenSharePresets.h360fps15,
-    ScreenSharePresets.h720fps15,
-    ScreenSharePresets.h1080fps15,
-  ];
-  let chosen = ladder[0]!;
-  for (const preset of ladder) {
-    if (preset.height <= ceiling.maxHeight) chosen = preset;
+  const rung = screenRungFor(ceiling);
+  if (rung.height === 1080) {
+    return rung.fps === 30 ? ScreenSharePresets.h1080fps30 : ScreenSharePresets.h1080fps15;
   }
-  return chosen;
+  if (rung.height === 720) {
+    return rung.fps === 30 ? ScreenSharePresets.h720fps30 : ScreenSharePresets.h720fps15;
+  }
+  return ScreenSharePresets.h360fps15;
 }
 
 /**

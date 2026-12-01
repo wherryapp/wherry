@@ -64,8 +64,8 @@ function processingEngine(native: boolean): string {
 /** The tiers in ascending order, with the words the picker shows. */
 const QUALITY_LABELS: Readonly<Record<AudioQuality, string>> = {
   telephone: "Telephone",
-  speech: "Speech (default)",
-  music: "Music",
+  speech: "Speech",
+  music: "Music (default)",
   musicHighQuality: "High quality",
 };
 
