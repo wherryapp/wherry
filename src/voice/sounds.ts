@@ -30,11 +30,40 @@ function ctx(): AudioContext | null {
       clearTimeout(idleTimer);
       idleTimer = null;
     }
-    if (context.state === "suspended") void context.resume();
+    if (context.state === "suspended") void context.resume().catch(() => {});
     return context;
   } catch {
     return null;
   }
+}
+
+/**
+ * How far ahead of the context's clock a sound's first note is scheduled.
+ * A note at `currentTime` lands on the output's first render quantum, while
+ * the platform stream is still starting, and the first ring of a call
+ * crackled on the desktop that way (the maintainer, 2026-12-02); every later
+ * cycle, scheduled on a running stream, was clean. 60 ms is below what reads
+ * as a delay.
+ */
+const LEAD_SECONDS = 0.06;
+
+/** The longest a sound waits for a suspended context to resume. */
+const RESUME_WAIT_MS = 300;
+
+/**
+ * The context, running, or as close as the browser allows within
+ * RESUME_WAIT_MS. A resume can hang where the page has had no gesture (iOS);
+ * the sound is then scheduled anyway, exactly as before this existed, and
+ * plays when the context starts, or not at all.
+ */
+async function runningCtx(): Promise<AudioContext | null> {
+  const audio = ctx();
+  if (!audio || audio.state === "running") return audio;
+  await Promise.race([
+    audio.resume().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, RESUME_WAIT_MS)),
+  ]);
+  return audio;
 }
 
 /**
@@ -67,31 +96,26 @@ function reverb(audio: AudioContext): AudioNode | null {
 }
 
 /**
- * Close once the last scheduled sound has ended and no loop is running;
- * ctx() builds a fresh context for the next sound.
+ * Suspend once the last scheduled sound has ended and no loop is running.
+ * A running AudioContext keeps the platform's audio unit and its render
+ * thread alive with nothing to play -- on a phone in a call, where WebRTC
+ * already owns the hardware, that is heat for nothing (the maintainer's
+ * first device report). Idle therefore means suspended; ctx() resumes on
+ * the next sound. Believed, not measured on a phone.
  *
- * Closed rather than suspended (2026-12-02). A context takes the hardware's
- * sample rate when it is built and keeps it, and opening the microphone can
- * move that rate (iOS changes its audio session for a call; a Bluetooth
- * headset drops to 16 or 24 kHz). A context kept from before the microphone
- * opened then plays through a rate conversion, and on an iPhone home-screen
- * app every sound crackled in a call, the blips included (the maintainer's
- * report, against a web app on Android). A context per burst of sounds is
- * always built at the rate of the moment. Believed, not yet read on the
- * phone: Call Details' "Sample rate" row is the reading. Closing also gives
- * the platform's audio unit back, which suspending did for the heat it
- * cost (the maintainer's first device report).
+ * Suspended, not closed. For a few hours on 2026-12-02 the context was
+ * closed here and rebuilt per burst, on the theory that an iPhone's crackle
+ * came from a context built at a stale sample rate; Call Details then read
+ * every rate at 48 kHz with the crackle unchanged (row W-159), and a fresh
+ * context per ring only gave each call the cold-start the first ring
+ * crackled with.
  */
 function idleAfter(seconds: number): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     idleTimer = null;
-    if (activeLoops === 0 && context) {
-      const closing = context;
-      // The room is a node of this context and dies with it.
-      context = null;
-      room = null;
-      void closing.close().catch(() => {});
+    if (activeLoops === 0 && context?.state === "running") {
+      void context.suspend().catch(() => {});
     }
   }, seconds * 1000 + 250);
 }
@@ -187,18 +211,25 @@ function loop(
   pattern: (audio: AudioContext, at: number) => void,
   period: number,
   tail: number,
+  wet: boolean,
 ): Loop | null {
-  const audio = ctx();
-  if (!audio) return null;
+  if (!ctx()) return null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   activeLoops += 1;
-  const cycle = (): void => {
+  const cycle = (audio: AudioContext): void => {
     if (stopped) return;
-    pattern(audio, audio.currentTime);
-    timer = setTimeout(cycle, period * 1000);
+    pattern(audio, audio.currentTime + LEAD_SECONDS);
+    timer = setTimeout(() => cycle(audio), period * 1000);
   };
-  cycle();
+  void runningCtx().then((audio) => {
+    if (!audio || stopped) return;
+    // The room's impulse is built here, before the first note, rather than
+    // inside the first strike: building it and starting the stream at the
+    // same moment was the other half of the first ring's crackle.
+    if (wet) reverb(audio);
+    cycle(audio);
+  });
   return {
     stop: () => {
       if (stopped) return;
@@ -220,7 +251,7 @@ export function startRingback(): Loop | null {
     const note: Strike = { gain: 0.09, decay: 0.4, partials: MARIMBA, wet: 1 };
     strike(audio, G4, at, note);
     strike(audio, D5, at + 0.22, { ...note, decay: 0.6 });
-  }, 3, 4);
+  }, 3, 4, true);
 }
 
 /**
@@ -242,7 +273,7 @@ export function startRing(): Loop | null {
     const low: Strike = { gain: 0.08, decay: 0.3, partials: WARM, attack: 0.01, cutoff: 900, wet: 0.5 };
     strike(audio, G3, at, low);
     strike(audio, D4, at + 0.36, low);
-  }, 2.2, 4.8);
+  }, 2.2, 4.8, true);
 }
 
 export function blip(kind: BlipKind): void {
@@ -278,9 +309,13 @@ function round(audio: AudioContext, frequency: number, at: number, seconds: numb
 }
 
 function playBlip(kind: BlipKind): void {
-  const audio = ctx();
-  if (!audio) return;
-  const at = audio.currentTime;
+  void runningCtx().then((audio) => {
+    if (audio) scheduleBlip(audio, kind);
+  });
+}
+
+function scheduleBlip(audio: AudioContext, kind: BlipKind): void {
+  const at = audio.currentTime + LEAD_SECONDS;
   switch (kind) {
     case "join":
       round(audio, C5, at, 0.09, 0.1);
