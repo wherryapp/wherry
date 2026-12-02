@@ -388,6 +388,43 @@ export function peerFlowLine(flow: PeerFlow): string {
 }
 
 // ---------------------------------------------------------------------------
+// Sample rates
+// ---------------------------------------------------------------------------
+
+/**
+ * The rates the call's audio runs at on this device, each null where the
+ * engine does not say. Opus itself is always 48 kHz on the wire; these are
+ * the device's ends of it, where a mismatch means a rate conversion.
+ *
+ * - `mic`: the capture track's `getSettings().sampleRate`.
+ * - `playback`: the SDK's own AudioContext for the call, built at connect.
+ * - `sounds`: the context the call sounds (sounds.ts) last played through.
+ */
+export type AudioRates = { mic: number | null; playback: number | null; sounds: number | null };
+
+function kHz(rate: number): string {
+  return `${Number((rate / 1000).toFixed(1))} kHz`;
+}
+
+/** Call Details' "Sample rate" row; null when nothing reported a rate. */
+export function ratesLine(rates: AudioRates | null): string | null {
+  if (!rates) return null;
+  const parts: string[] = [];
+  const known: number[] = [];
+  const add = (label: string, rate: number | null) => {
+    if (rate === null || !Number.isFinite(rate) || rate <= 0) return;
+    parts.push(`${label} ${kHz(rate)}`);
+    known.push(rate);
+  };
+  add("microphone", rates.mic);
+  add("call player", rates.playback);
+  add("sounds", rates.sounds);
+  if (parts.length === 0) return null;
+  const differ = new Set(known).size > 1;
+  return parts.join(" · ") + (differ ? " -- they differ" : "");
+}
+
+// ---------------------------------------------------------------------------
 // Audio quality
 // ---------------------------------------------------------------------------
 

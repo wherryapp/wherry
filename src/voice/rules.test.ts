@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Call } from "../api/types";
 import {
+  ratesLine,
   cameraToggleTarget,
   audioPresetFor,
   decideScreenPress,
@@ -950,4 +951,18 @@ test("cameraToggleTarget: a second press while an on is settling turns it off", 
   assert.equal(cameraToggleTarget({ pending: false, rendered: true }), true);
   assert.equal(cameraToggleTarget({ pending: null, rendered: false }), true);
   assert.equal(cameraToggleTarget({ pending: null, rendered: true }), false);
+});
+
+test("ratesLine words the device's rates and flags a mismatch", () => {
+  assert.equal(ratesLine(null), null);
+  assert.equal(ratesLine({ mic: null, playback: null, sounds: null }), null);
+  assert.equal(
+    ratesLine({ mic: 48000, playback: 48000, sounds: null }),
+    "microphone 48 kHz · call player 48 kHz",
+  );
+  assert.equal(
+    ratesLine({ mic: 48000, playback: 44100, sounds: 44100 }),
+    "microphone 48 kHz · call player 44.1 kHz · sounds 44.1 kHz -- they differ",
+  );
+  assert.equal(ratesLine({ mic: 0, playback: 24000, sounds: null }), "call player 24 kHz");
 });

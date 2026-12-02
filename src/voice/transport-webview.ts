@@ -747,7 +747,15 @@ export class WebviewTransport implements VoiceTransport {
         playing: element ? !element.paused : null,
       });
     }
-    return { mic, packetsSent, roundTripMs, echo, peers, video: await this.#videoStats(room), route };
+    // The SDK's playback context is not in its typings (Room keeps it
+    // private); read defensively, it is a readout and nothing depends on it.
+    const playbackContext = (room as unknown as { audioContext?: { sampleRate?: unknown } }).audioContext;
+    const micRate = mediaTrack?.getSettings?.().sampleRate;
+    const rates = {
+      mic: typeof micRate === "number" ? micRate : null,
+      playback: typeof playbackContext?.sampleRate === "number" ? playbackContext.sampleRate : null,
+    };
+    return { mic, packetsSent, roundTripMs, echo, peers, video: await this.#videoStats(room), route, rates };
   }
 
   /**

@@ -347,6 +347,12 @@ export type TransportStats = {
    * no address (docs/prompts/turn-relay-plan.md §6, T3b).
    */
   route?: RouteRaw | null;
+  /**
+   * The device's capture rate and the SDK's playback context's rate, in Hz
+   * (rules.ts's `AudioRates`, less the sounds, which the session adds).
+   * Webview only; absent from the native transport.
+   */
+  rates?: { mic: number | null; playback: number | null };
 };
 
 /**

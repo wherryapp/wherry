@@ -16,7 +16,7 @@
 
 import { useVoiceDiagnostics } from "../../voice/hooks";
 import { routeLabel } from "../../voice/route";
-import { echoLine, micLine, peerFlow, peerFlowLine } from "../../voice/rules";
+import { echoLine, micLine, peerFlow, peerFlowLine, ratesLine } from "../../voice/rules";
 import type { VoiceDiagnostics } from "../../voice/session";
 
 function delta(current: number | null, previous: number | null): number | null {
@@ -117,6 +117,8 @@ export function CallDetails() {
       })}
 
       <Row label="Route">{routeLabel(current.route)}</Row>
+
+      {ratesLine(current.rates) && <Row label="Sample rate">{ratesLine(current.rates)}</Row>}
 
       <Row label="Encryption">
         {current.e2ee ? (

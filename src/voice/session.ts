@@ -79,11 +79,12 @@ import {
   type MicStatus,
   type VideoQualityRequest,
   type VideoSource,
+  type AudioRates,
 } from "./rules";
 import { followUpRoom, type RoomFollowUp } from "./room-probe";
 import type { RouteRaw } from "./route";
 import { transportEndFor, videoOptionsFor, volumeKey } from "./transport-rules";
-import { blip, startRingback } from "./sounds";
+import { blip, soundsSampleRate, startRingback } from "./sounds";
 import type {
   FrameTransformKind,
   OrphanedTransport,
@@ -292,6 +293,8 @@ export type VoiceDiagnostics = {
   /** The transport's reading of the media path, passed through unworded
    *  (route.ts's `routeLabel` words it); null where it had none. */
   route: RouteRaw | null;
+  /** The audio sample rates on this device; null from the native engine. */
+  rates: AudioRates | null;
 };
 
 const LOCK_NAME = "messenger.voice";
@@ -923,6 +926,7 @@ class VoiceSession {
         ...(stats.native ? [{ label: "Native tiles", line: nativeVideoLine(stats.native) }] : []),
       ],
       route: stats.route ?? null,
+      rates: stats.rates ? { ...stats.rates, sounds: soundsSampleRate() } : null,
     };
   }
 

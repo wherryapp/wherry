@@ -15,12 +15,17 @@
 
 let context: AudioContext | null = null;
 let room: AudioNode | null = null;
+/** The rate the most recent context was built at; the Call Details readout. */
+let lastRate: number | null = null;
 let activeLoops = 0;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function ctx(): AudioContext | null {
   try {
-    if (!context) context = new AudioContext();
+    if (!context) {
+      context = new AudioContext();
+      lastRate = context.sampleRate;
+    }
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
@@ -62,21 +67,38 @@ function reverb(audio: AudioContext): AudioNode | null {
 }
 
 /**
- * Suspend once the last scheduled sound has ended and no loop is running.
- * A running AudioContext keeps the platform's audio unit and its render
- * thread alive with nothing to play -- on a phone in a call, where WebRTC
- * already owns the hardware, that is heat for nothing (the maintainer's
- * first device report). Idle therefore means suspended; ctx() resumes on
- * the next sound. Believed, not measured on a phone.
+ * Close once the last scheduled sound has ended and no loop is running;
+ * ctx() builds a fresh context for the next sound.
+ *
+ * Closed rather than suspended (2026-12-02). A context takes the hardware's
+ * sample rate when it is built and keeps it, and opening the microphone can
+ * move that rate (iOS changes its audio session for a call; a Bluetooth
+ * headset drops to 16 or 24 kHz). A context kept from before the microphone
+ * opened then plays through a rate conversion, and on an iPhone home-screen
+ * app every sound crackled in a call, the blips included (the maintainer's
+ * report, against a web app on Android). A context per burst of sounds is
+ * always built at the rate of the moment. Believed, not yet read on the
+ * phone: Call Details' "Sample rate" row is the reading. Closing also gives
+ * the platform's audio unit back, which suspending did for the heat it
+ * cost (the maintainer's first device report).
  */
 function idleAfter(seconds: number): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     idleTimer = null;
-    if (activeLoops === 0 && context?.state === "running") {
-      void context.suspend().catch(() => {});
+    if (activeLoops === 0 && context) {
+      const closing = context;
+      // The room is a node of this context and dies with it.
+      context = null;
+      room = null;
+      void closing.close().catch(() => {});
     }
   }, seconds * 1000 + 250);
+}
+
+/** The sample rate the call sounds last played at, or null before any. */
+export function soundsSampleRate(): number | null {
+  return lastRate;
 }
 
 /** Overtones as [frequency ratio, level]. */
