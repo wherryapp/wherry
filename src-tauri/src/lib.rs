@@ -178,6 +178,15 @@ pub fn run() {
     // open and when (api/shell.ts's openExternal); this provides the API.
     .plugin(tauri_plugin_opener::init());
 
+  // Desktop auto-update. Registration only: the client (src/updater/) decides
+  // when to check, whether a download may install now (never in a call) and
+  // when to restart. The updater refuses any download whose signature does
+  // not verify against tauri.conf.json's `plugins.updater.pubkey`.
+  #[cfg(desktop)]
+  let builder = builder
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init());
+
   // The phone shells' native plugins (plugins/, Cargo.toml's one mobile
   // table). THE one mobile block: a later plugin adds its `.plugin(...)`
   // line here (docs/prompts/native-gaps-coordination.md §2).

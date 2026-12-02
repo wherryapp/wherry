@@ -39,5 +39,16 @@
     "android": {
       "debugApplicationIdSuffix": ".debug"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "WHERRY_UPDATER_PUBKEY_NOT_SET",
+      "endpoints": [
+        "https://github.com/wherryapp/wherry/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

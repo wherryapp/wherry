@@ -78,6 +78,14 @@ futures-util = { version = "0.3", optional = true }
 # Desktop only -- there is no second instance to guard against on mobile.
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2"
+# Auto-update (docs/desktop-updates.md). Registration only, like the plugins
+# above: the client decides when to check, download, install and restart
+# (src/updater/). The updater verifies every download against the minisign
+# public key in tauri.conf.json before it installs anything; the process
+# plugin is only for the restart after an install on macOS and Linux (the
+# Windows installer relaunches the app itself).
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 # The native media transport (src/voice/mod.rs; docs/prompts/native-media-plan.md
 # §5). Non-optional here; the phones carry it only through the optional

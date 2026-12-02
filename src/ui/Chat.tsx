@@ -16,6 +16,8 @@ import { CallPage } from "./voice/CallPage";
 import { VoiceRoom } from "./voice/VoiceRoom";
 import { ScreenPicker } from "./voice/ScreenPicker";
 import { useVoice, useVoiceSignals } from "../voice/hooks";
+import { nudgeUpdater, restartToUpdate, useUpdater } from "../updater";
+import { updaterBanner } from "../updater/rules";
 import { usePhoneCallBridge } from "../voice/phone-bridge";
 import { voice, type ScreenSource } from "../voice/session";
 import { Presence, Timeline, TypingLine } from "./Timeline";
@@ -144,6 +146,65 @@ function StatusLine() {
  */
 function UpdateBanner() {
   const status = useSyncStatus();
+  const updater = useUpdater();
+  const voicePhase = useVoice().phase;
+
+  // The server's "a newer build exists" asks the desktop updater for an
+  // early check (a no-op outside the desktop shell, and spaced by
+  // updater/rules.ts so a deploy that is not a release costs one check).
+  useEffect(() => {
+    if (status.updateAvailable) nudgeUpdater();
+  }, [status.updateAvailable]);
+
+  const actionClass =
+    "inline-flex shrink-0 items-center justify-center rounded-md bg-accent-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-accent-700 motion-safe:active:scale-[0.97] pointer-coarse:min-h-11 pointer-coarse:px-5 disabled:cursor-not-allowed disabled:opacity-60";
+  const barClass =
+    "flex items-center justify-between gap-3 border-b border-accent-100 bg-accent-50 px-4 py-2 text-xs text-accent-900 motion-safe:animate-fade-in dark:border-accent-900 dark:bg-accent-950 dark:text-accent-100";
+
+  // A downloaded, verified desktop update outranks the server's signal: it
+  // is the build itself, one restart away. The restart waits out a call
+  // (updater/rules.ts's mayRestartNow), because it would drop everyone's.
+  const view = updaterBanner(updater, voicePhase);
+  if (view.kind === "ready" || view.kind === "installing") {
+    const installing = view.kind === "installing";
+    const canRestart = view.kind === "ready" && view.canRestart;
+    return (
+      <div className={barClass}>
+        <span>
+          {installing
+            ? `Installing Wherry ${view.version}…`
+            : canRestart
+              ? `Wherry ${view.version} is ready.`
+              : `Wherry ${view.version} is ready. Restart after your call.`}
+        </span>
+        <button
+          type="button"
+          className={actionClass}
+          disabled={!canRestart}
+          onClick={() => void restartToUpdate()}
+        >
+          {installing ? "Restarting…" : "Restart to update"}
+        </button>
+      </div>
+    );
+  }
+  if (view.kind === "install-failed") {
+    const destination = updateDestination();
+    if (destination.kind === "external") {
+      return (
+        <div className={barClass}>
+          <span>{`Wherry ${view.version} could not install itself.`}</span>
+          <button
+            type="button"
+            className={actionClass}
+            onClick={() => void openExternal(destination.href).catch(() => {})}
+          >
+            {destination.label}
+          </button>
+        </div>
+      );
+    }
+  }
 
   if (!status.updateAvailable) return null;
 
@@ -160,12 +221,9 @@ function UpdateBanner() {
   // away. api/shell.ts owns the destination.
   const destination = updateDestination();
 
-  const actionClass =
-    "inline-flex shrink-0 items-center justify-center rounded-md bg-accent-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-accent-700 motion-safe:active:scale-[0.97] pointer-coarse:min-h-11 pointer-coarse:px-5";
-
   if (destination.kind === "external") {
     return (
-      <div className="flex items-center justify-between gap-3 border-b border-accent-100 bg-accent-50 px-4 py-2 text-xs text-accent-900 motion-safe:animate-fade-in dark:border-accent-900 dark:bg-accent-950 dark:text-accent-100">
+      <div className={barClass}>
         <span>{label}</span>
         <button
           type="button"

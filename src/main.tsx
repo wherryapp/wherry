@@ -4,7 +4,7 @@ import "./index.css";
 import App from "./App";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { restoreFromVault } from "./api/session";
-import { isTauriShell } from "./api/shell";
+import { SHELL, isTauriShell } from "./api/shell";
 import { startStallDetector } from "./diagnostics";
 import { registerServiceWorker } from "./pwa";
 import { stripReloadMarker } from "./reload";
@@ -15,6 +15,7 @@ import { restoreTextScale } from "./ui/text-scale";
 import { startIdleTracking } from "./sync/idle";
 import { probeNativeMedia } from "./voice/native-media";
 import { keepPageScheduled } from "./page-scheduling";
+import { startUpdater } from "./updater";
 
 // Before the first render, so the shell is sized correctly on the first
 // paint rather than jumping once the listeners attach.
@@ -68,6 +69,12 @@ void registerServiceWorker();
 // another window is over it. One command, not awaited; the page runs the
 // same either way until the window is covered.
 void keepPageScheduled();
+
+// Desktop auto-update (updater/index.ts, docs/desktop-updates.md): the
+// desktop bundle inside its shell only. The web reloads to update and the
+// phones update from a store, so neither starts it. The first check waits a
+// minute, so nothing here competes with the first sync.
+if (SHELL === "desktop" && isTauriShell()) startUpdater();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root is missing from index.html");
