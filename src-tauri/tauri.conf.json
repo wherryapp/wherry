@@ -42,7 +42,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "WHERRY_UPDATER_PUBKEY_NOT_SET",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBNDc2RUI0NzNCOEJFN0YKUldSL3ZyaHp0RzVIS21GdWhjelQ4cDlVekp2Q1Rqcnk3Y21PMis4dXVUZkEvUyt5ZWU0cXNYU2MK",
       "endpoints": [
         "https://github.com/wherryapp/wherry/releases/latest/download/latest.json"
       ],
