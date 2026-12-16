@@ -5,9 +5,8 @@ One commit on `wherryapp/rust-sdks`, on top of `06f0a5d` (the revision
 `docs/regression/desktop.md`: on macOS, `webrtc-sys/src/adm_proxy.cpp` asks
 libwebrtc's audio module for stereo playout and stereo recording whatever the
 device's channel count. Branch `wherry/mac-channels`, commit `3c3140d`.
-**Committed locally only** (`/Volumes/Scratch/rust-sdks`); it is not on
-GitHub until the maintainer approves the push, and `Cargo.toml`'s `rev` and
-`LIVEKIT_REV` move to it only after that. Like the others it is meant to go
+**Pushed 2026-12-15** at the maintainer's word; `Cargo.toml`'s `rev` pins it
+and `LIVEKIT_REV` names it (the lockfile moved only the twelve fork lines). Like the others it is meant to go
 upstream as its own pull request.
 
 ## What was wrong

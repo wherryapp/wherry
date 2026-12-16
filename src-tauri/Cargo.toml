@@ -69,7 +69,7 @@ tauri-plugin-wherry-calls = { path = "plugins/wherry-calls" }
 # log), and without the feature a phone check does not compile libwebrtc at
 # all. iOS only is built (N1); Android is N2, which this does not start: the
 # crate links there too, but nothing calls it.
-livekit = { git = "https://github.com/wherryapp/rust-sdks", rev = "06f0a5d0c59e41fb94c5f84658ca5207103a1647", features = ["rustls-tls-native-roots"], optional = true }
+livekit = { git = "https://github.com/wherryapp/rust-sdks", rev = "3c3140d2b146855d91d3a4588a1fa9b364d9fc21", features = ["rustls-tls-native-roots"], optional = true }
 # The two crates voice/mod.rs names directly (the desktop table's comments say
 # why), carried the same way: optional, and in the same graph through livekit.
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
@@ -115,7 +115,7 @@ tauri-plugin-process = "2"
 # and `livekit`, which one patched crate cannot carry. Each is also kept in
 # patches/ with its note. When upstream merges them, point this back at
 # livekit/rust-sdks and bump `rev` with LIVEKIT_REV in src/voice/mod.rs.
-livekit = { git = "https://github.com/wherryapp/rust-sdks", rev = "06f0a5d0c59e41fb94c5f84658ca5207103a1647", features = ["rustls-tls-native-roots"] }
+livekit = { git = "https://github.com/wherryapp/rust-sdks", rev = "3c3140d2b146855d91d3a4588a1fa9b364d9fc21", features = ["rustls-tls-native-roots"] }
 # The runtime is Tauri's; this names the room event receiver's type
 # (`sync`) and supplies the timers the shell calls directly (`time`:
 # `recheck_microphone`'s sleep, the device poller's and the debug ping's
