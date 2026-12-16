@@ -1,0 +1,112 @@
+From 3c3140d2b146855d91d3a4588a1fa9b364d9fc21 Mon Sep 17 00:00:00 2001
+From: Connor Tarabocchia <318465412+ctarabocchia@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 22:21:57 -0500
+Subject: [PATCH] webrtc-sys: ask for stereo on macOS whatever the device's
+ channel count
+
+libwebrtc's AudioDeviceMac reports stereo as available only for a device
+with exactly two channels, so adm_helpers::Init turns stereo off for an
+audio interface or an HDMI monitor with more. Playout then hands CoreAudio a
+mono stream for an N-channel device with no channel map, and AudioConverter
+puts a mono source in channel 1 alone: the call is heard in the left speaker
+only. Capture takes input 1 alone the same way.
+
+On macOS the proxy now reports stereo as available and asks for it again
+before each InitPlayout/InitRecording (the mono fallback sticks in
+_playChannels/_recChannels). AudioDeviceMac still falls back to mono for a
+one-channel device, and a stereo capture is mixed to the mono send by
+AudioTransportImpl, as it already is for every two-input device.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ webrtc-sys/src/adm_proxy.cpp | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/webrtc-sys/src/adm_proxy.cpp b/webrtc-sys/src/adm_proxy.cpp
+index 7497b43c..ebe7022c 100644
+--- a/webrtc-sys/src/adm_proxy.cpp
++++ b/webrtc-sys/src/adm_proxy.cpp
+@@ -30,6 +30,22 @@
+ 
+ namespace livekit_ffi {
+ 
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++// macOS: libwebrtc's AudioDeviceMac reports stereo as available only for a
++// device with exactly two channels (AudioMixerManagerMac's
++// `_noOutputChannels == 2`), so adm_helpers::Init turns stereo off for an
++// audio interface or HDMI monitor with more. Playout then converts mono to
++// the device's N channels with no channel map, and CoreAudio's AudioConverter
++// puts a mono source in channel 1 alone: the call is heard in the left
++// speaker only. Capture the same way takes input 1 alone from an interface
++// with more than two inputs. Stereo is always safe to ask for here:
++// InitPlayout and InitRecording fall back to mono for a one-channel device,
++// and a stereo capture is mixed to the mono send by AudioTransportImpl, as it
++// already is for every two-input device. The fallback sticks in
++// `_playChannels`/`_recChannels`, so it is asked for again before each init.
++constexpr bool kMacAlwaysStereo = true;
++#endif
++
+ AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread)
+     : env_(env),
+       worker_thread_(worker_thread) {
+@@ -515,6 +531,11 @@ int32_t AdmProxy::InitPlayout() {
+   return RunOnWorker([this] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
+     if (IsPlatformPlayoutActive()) {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++      if (!platform_adm_->PlayoutIsInitialized()) {
++        platform_adm_->SetStereoPlayout(kMacAlwaysStereo);
++      }
++#endif
+       return platform_adm_->InitPlayout();
+     }
+     // Synthetic mode
+@@ -556,6 +577,11 @@ int32_t AdmProxy::InitRecording() {
+       // Return success to avoid breaking WebRTC's initialization flow
+       return 0;
+     }
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++    if (adm == platform_adm_.get() && !platform_adm_->RecordingIsInitialized()) {
++      platform_adm_->SetStereoRecording(kMacAlwaysStereo);
++    }
++#endif
+     return adm->InitRecording();
+   });
+ }
+@@ -793,11 +819,16 @@ int32_t AdmProxy::MicrophoneMute(bool* enabled) const {
+ int32_t AdmProxy::StereoPlayoutIsAvailable(bool* available) const {
+   return RunOnWorker([this, available] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++    *available = kMacAlwaysStereo;
++    return 0;
++#else
+     if (platform_adm_) {
+       return platform_adm_->StereoPlayoutIsAvailable(available);
+     }
+     *available = true;
+     return 0;
++#endif
+   });
+ }
+ 
+@@ -829,11 +860,16 @@ int32_t AdmProxy::StereoPlayout(bool* enabled) const {
+ int32_t AdmProxy::StereoRecordingIsAvailable(bool* available) const {
+   return RunOnWorker([this, available] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++    *available = kMacAlwaysStereo;
++    return 0;
++#else
+     if (platform_adm_) {
+       return platform_adm_->StereoRecordingIsAvailable(available);
+     }
+     *available = false;
+     return 0;
++#endif
+   });
+ }
+ 
+-- 
+2.55.0
+
