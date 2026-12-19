@@ -265,6 +265,8 @@ pub fn run() {
     voice::video::voice_set_video_rect,
     voice::video::voice_set_video_covered,
     voice::video::voice_detach_video,
+    voice::video::voice_popout_open,
+    voice::video::voice_popout_set_on_top,
     shell_keep_page_visible,
     shell_log::diagnostics_export,
     shell_log::diagnostics_clear,

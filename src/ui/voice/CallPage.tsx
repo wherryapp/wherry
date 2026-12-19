@@ -44,7 +44,7 @@ import { StripDivider } from "./StripDivider";
 import { useStripOrder } from "./strip-order";
 import { useTileDrag } from "./useTileDrag";
 import { Segmented } from "./ScreenQuality";
-import { openPictureInPicture } from "./pip";
+import { openPictureInPicture, setPopOutOnTop } from "./pip";
 import {
   arrange,
   bestGrid,
@@ -201,12 +201,17 @@ const COVER_PAGE_WHILE_DRAGGING = false;
 function LayoutMenu({
   anchor,
   layout,
+  popOut,
   onClose,
 }: {
   anchor: HTMLElement | null;
   layout: CallLayoutPrefs;
+  /** The engine's picture-in-picture is a window of the shell's
+   *  (`capabilities.popOut`), which has a *Keep on top* of its own. */
+  popOut: boolean;
   onClose: () => void;
 }) {
+  const onTop = useVoicePrefs().popOutOnTop;
   const save = (patch: Partial<CallLayoutPrefs>): void => {
     saveVoicePrefs({ callLayout: { ...layout, ...patch } });
   };
@@ -236,6 +241,18 @@ function LayoutMenu({
           format={(view) => (view === "tile" ? "Show" : "Collapse")}
           onChange={(selfView) => save({ selfView })}
         />
+        {popOut && (
+          <Segmented<"top" | "normal">
+            label="Picture in picture"
+            options={["top", "normal"]}
+            value={onTop ? "top" : "normal"}
+            format={(word) => (word === "top" ? "Keep on top" : "Normal")}
+            onChange={(word) => {
+              saveVoicePrefs({ popOutOnTop: word === "top" });
+              setPopOutOnTop(word === "top");
+            }}
+          />
+        )}
         <p className="px-2 pt-1 text-xs text-neutral-500 dark:text-neutral-400">
           Saved on this device. Collapsing only changes what you see here.
         </p>
@@ -360,7 +377,9 @@ export function CallPage({
     voice.stage(`${screen.identity}/screen`);
   }, [state.participants]);
 
-  const pip = state.capabilities.pictureInPicture;
+  // One entry, either mechanism: the browser's window on the webview
+  // engine, the shell's own on the native one (pip.ts decides which).
+  const pip = state.capabilities.pictureInPicture || state.capabilities.popOut;
   // One tile's props, wherever the layout puts it. `key` is React's, not a
   // prop: spreading a Tile whole would set it twice.
   const tileProps = (tile: Tile) => {
@@ -632,6 +651,7 @@ export function CallPage({
         <LayoutMenu
           anchor={layoutAnchor}
           layout={layout}
+          popOut={state.capabilities.popOut}
           onClose={() => setLayoutAnchor(null)}
         />
       )}

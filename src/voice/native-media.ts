@@ -55,6 +55,10 @@ export type NativeMediaProbe = {
    *  false — and the page then never asks for sound it cannot carry
    *  (transport-rules.ts's `screenShareAudioAsk`). */
   screenAudio?: boolean;
+  /** The shell can put a received track in a window of its own
+   *  (`voice_popout_open`; call-layout-plan.md stage 5): macOS and Windows
+   *  since 2026-12-19. Absent from an older shell, which reads as false. */
+  popOut?: boolean;
 };
 
 let probe: NativeMediaProbe | null = null;

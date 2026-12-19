@@ -67,13 +67,16 @@ use windows::Win32::Graphics::Gdi::{
   DIB_RGB_COLORS, HALFTONE, HBRUSH, PAINTSTRUCT, RGBQUAD, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-  CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClassNameW, GetClientRect,
-  GetParent, GetWindowLongPtrW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-  GWLP_USERDATA, GWL_STYLE, HWND_TOP, MA_NOACTIVATE, SWP_FRAMECHANGED,
+  AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows,
+  GetClassNameW, GetClientRect, GetParent, GetWindowLongPtrW, LoadCursorW, RegisterClassExW,
+  SetWindowLongPtrW, SetWindowPos, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, GWL_STYLE, HWND_NOTOPMOST,
+  HWND_TOP, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, SIZE_MINIMIZED, SWP_FRAMECHANGED,
   SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-  SW_SHOWNA, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_CHILD,
-  WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+  SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND,
+  WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+  WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
 };
 use windows_core::PCWSTR;
 
@@ -487,6 +490,9 @@ struct Views {
 pub struct Tile {
   views: Arc<Mutex<Option<Views>>>,
   shared: Arc<Shared>,
+  /// The top-level window a pop-out tile fills, `None` for a tile on the
+  /// page (call-layout-plan.md stage 5).
+  popout: Option<Arc<Mutex<Option<Popout>>>>,
   alive: Arc<AtomicBool>,
   /// The two reasons a tile is hidden, kept apart so one cannot undo the
   /// other: the page said it is off screen, or its surface is covered.
@@ -525,6 +531,46 @@ fn window_of(app: &AppHandle) -> Result<tauri::WebviewWindow, VoiceError> {
     .ok_or_else(|| VoiceError::new("no_window", "no window"))
 }
 
+/// Creates a tile's child window under `parent`, ordered on top and hidden,
+/// with `shared` behind its `GWLP_USERDATA`. Main thread: on the thread that
+/// owns `parent`, and the window created is owned by the tile until
+/// `destroy`.
+unsafe fn make_tile_window(parent: HWND, shared: Arc<Shared>) -> Result<Views, String> {
+  let atom = ensure_class();
+  // Before the first tile and cheap after it: a sibling without
+  // WS_CLIPSIBLINGS paints straight over us (see the fn's note).
+  clip_siblings_of_tiles(parent);
+  let instance: HINSTANCE = GetModuleHandleW(PCWSTR::null()).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+  // `WS_EX_NOACTIVATE` so a click that somehow does reach the tile never
+  // takes focus off the page. No `WS_VISIBLE`: the first `set_rect` shows
+  // it, and a window shown before it has been placed flashes at (0,0).
+  let created = CreateWindowExW(
+    WS_EX_NOACTIVATE,
+    class_name(),
+    PCWSTR::null(),
+    WS_CHILD | WS_CLIPSIBLINGS,
+    0,
+    0,
+    0,
+    0,
+    Some(parent),
+    None,
+    Some(instance),
+    None,
+  );
+  let hwnd = match created {
+    Ok(hwnd) if !hwnd.0.is_null() => hwnd,
+    Ok(_) => return Err("CreateWindowExW returned null".into()),
+    Err(e) => return Err(format!("CreateWindowExW failed (class atom {atom}): {e}")),
+  };
+  // The window proc reads this; `destroy` reclaims it after the window is
+  // gone.
+  let shared_ptr = Arc::into_raw(shared) as usize;
+  SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared_ptr as isize);
+  let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  Ok(Views { hwnd: hwnd.0 as usize, shared_ptr })
+}
+
 impl Tile {
   /// Creates the child window on the main thread, hidden, bound to nothing.
   pub fn create(app: &AppHandle) -> Result<Tile, VoiceError> {
@@ -541,58 +587,16 @@ impl Tile {
     let for_window = shared.clone();
     window
       .run_on_main_thread(move || {
-        // SAFETY: on the thread that owns the parent window; the created
-        // window is owned by this tile until `destroy`.
-        unsafe {
-          let atom = ensure_class();
-          // Before the first tile and cheap after it: a sibling without
-          // WS_CLIPSIBLINGS paints straight over us (see the fn's note).
-          clip_siblings_of_tiles(HWND(parent as *mut c_void));
-          let instance: HINSTANCE =
-            GetModuleHandleW(PCWSTR::null()).map(|h| HINSTANCE(h.0)).unwrap_or_default();
-          // `WS_EX_NOACTIVATE` so a click that somehow does reach the tile
-          // never takes focus off the page. No `WS_VISIBLE`: the first
-          // `set_rect` shows it, and a window shown before it has been
-          // placed flashes at (0,0).
-          let created = CreateWindowExW(
-            WS_EX_NOACTIVATE,
-            class_name(),
-            PCWSTR::null(),
-            WS_CHILD | WS_CLIPSIBLINGS,
-            0,
-            0,
-            0,
-            0,
-            Some(HWND(parent as *mut c_void)),
-            None,
-            Some(instance),
-            None,
-          );
-          let hwnd = match created {
-            Ok(hwnd) if !hwnd.0.is_null() => hwnd,
-            Ok(_) => {
-              let _ = tx.send(Err("CreateWindowExW returned null".into()));
-              return;
-            }
-            Err(e) => {
-              let _ = tx.send(Err(format!("CreateWindowExW failed (class atom {atom}): {e}")));
-              return;
-            }
-          };
-          let shared_ptr = Arc::into_raw(for_window) as usize;
-          SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared_ptr as isize);
-          // Above the wry child, which is its sibling.
-          let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-          );
-          *slot.lock().unwrap() = Some(Views { hwnd: hwnd.0 as usize, shared_ptr });
-          let _ = tx.send(Ok(()));
+        // SAFETY: on the thread that owns the parent window.
+        let made = unsafe { make_tile_window(HWND(parent as *mut c_void), for_window) };
+        match made {
+          Ok(views) => {
+            *slot.lock().unwrap() = Some(views);
+            let _ = tx.send(Ok(()));
+          }
+          Err(message) => {
+            let _ = tx.send(Err(message));
+          }
         }
       })
       .map_err(|e| VoiceError::new("main_thread", e.to_string()))?;
@@ -601,9 +605,87 @@ impl Tile {
       Ok(Err(message)) => return Err(VoiceError::new("tile_failed", message)),
       Err(_) => return Err(VoiceError::new("tile_failed", "the main thread did not answer")),
     }
-    Ok(Tile {
+    Ok(Tile::around(views, shared, frames, None, app))
+  }
+
+  /// A tile in a top-level window of its own (call-layout-plan.md stage 5):
+  /// titled, resizable, no webview in it, the tile a child filling its
+  /// client area. Answers the tile and the client height in device pixels,
+  /// the first reading of what `sink` reports on every resize.
+  ///
+  /// The window is the tile's: `destroy` destroys it, so every path that
+  /// ends a tile ends its window. The person closing it only hides it and
+  /// is reported through `sink`; the destroy is the caller's.
+  pub fn create_popout(app: &AppHandle, spec: PopoutSpec, sink: PopoutSink) -> Result<(Tile, f64), VoiceError> {
+    let window = window_of(app)?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let frames = Arc::new(AtomicU64::new(0));
+    let shared = Arc::new(Shared::new(frames.clone()));
+    let views: Arc<Mutex<Option<Views>>> = Arc::new(Mutex::new(None));
+    let popout: Arc<Mutex<Option<Popout>>> = Arc::new(Mutex::new(None));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<f64, String>>();
+    let slot = views.clone();
+    let popout_slot = popout.clone();
+    let for_window = shared.clone();
+    window
+      .run_on_main_thread(move || {
+        // SAFETY: on the tao event-loop thread, which then owns both
+        // windows; both leaked pointers are reclaimed by `destroy`.
+        unsafe {
+          let frame = match make_popout_window(&spec, scale, sink, for_window.clone()) {
+            Ok(frame) => frame,
+            Err(message) => {
+              let _ = tx.send(Err(message));
+              return;
+            }
+          };
+          let views = match make_tile_window(HWND(frame.hwnd as *mut c_void), for_window) {
+            Ok(views) => views,
+            Err(message) => {
+              drop(PopoutGuard(frame));
+              let _ = tx.send(Err(message));
+              return;
+            }
+          };
+          let state = &*(frame.state as *const PopoutState);
+          state.tile.store(views.hwnd, Ordering::Relaxed);
+          *slot.lock().unwrap() = Some(views);
+          let hwnd = HWND(frame.hwnd as *mut c_void);
+          let height = fit_popout(hwnd, state);
+          *popout_slot.lock().unwrap() = Some(frame);
+          // Shown without taking activation from the page the person
+          // clicked in.
+          let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+          let _ = tx.send(Ok(height as f64));
+        }
+      })
+      .map_err(|e| VoiceError::new("main_thread", e.to_string()))?;
+    let height = match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+      Ok(Ok(height)) => height,
+      Ok(Err(message)) => return Err(VoiceError::new("tile_failed", message)),
+      Err(_) => return Err(VoiceError::new("tile_failed", "the main thread did not answer")),
+    };
+    #[cfg(debug_assertions)]
+    dev_drive_popout(app, popout.clone());
+    let tile = Tile::around(views, shared, frames, Some(popout), app);
+    // The window is the tile's whole surface and nothing of the page's can
+    // cover it, so it is on screen from the start.
+    tile.visible.store(true, Ordering::Relaxed);
+    tile.apply_hidden();
+    Ok((tile, height))
+  }
+
+  fn around(
+    views: Arc<Mutex<Option<Views>>>,
+    shared: Arc<Shared>,
+    frames: Arc<AtomicU64>,
+    popout: Option<Arc<Mutex<Option<Popout>>>>,
+    app: &AppHandle,
+  ) -> Tile {
+    Tile {
       views,
       shared,
+      popout,
       alive: Arc::new(AtomicBool::new(true)),
       visible: Arc::new(AtomicBool::new(false)),
       covered: Arc::new(AtomicBool::new(false)),
@@ -614,7 +696,18 @@ impl Tile {
       placements: Arc::new(AtomicU64::new(0)),
       task: Mutex::new(None),
       app: app.clone(),
-    })
+    }
+  }
+
+  /// A pop-out's *Keep on top*; nothing for a tile on the page.
+  pub fn set_on_top(&self, on_top: bool) {
+    let Some(popout) = self.popout.clone() else { return };
+    let _ = self.app.run_on_main_thread(move || {
+      if let Some(popout) = popout.lock().unwrap().as_ref() {
+        // SAFETY: main thread, our own window.
+        unsafe { apply_on_top(HWND(popout.hwnd as *mut c_void), on_top) };
+      }
+    });
   }
 
   pub fn is_bound(&self) -> bool {
@@ -785,6 +878,11 @@ impl Tile {
   /// stays half under it, because the window simply ends there — and each
   /// tile occupies only its own area.
   pub fn set_rect(&self, clip: PageRect, frame: PageRect, visible: bool) {
+    // A pop-out fills its own window (`fit_popout`); the page has no rect
+    // for it.
+    if self.popout.is_some() {
+      return;
+    }
     // The physical rects are computed here rather than in the closure so
     // "is there anything to show?" is part of `visible`, and so a hidden
     // window is still *placed* (a show would otherwise flash it at its old
@@ -889,7 +987,11 @@ impl Tile {
     }
     let views = self.views.clone();
     let shared = self.shared.clone();
+    let popout = self.popout.clone().and_then(|p| p.lock().unwrap().take());
     let _ = self.app.run_on_main_thread(move || {
+      // The pop-out's frame window is destroyed when this guard drops, at
+      // the end of the closure: after the tile inside it.
+      let _frame = popout.map(PopoutGuard);
       let Some(views) = views.lock().unwrap().take() else {
         return;
       };
@@ -916,6 +1018,325 @@ impl Tile {
 /// "ARGB" *is* BGRA in memory on a little-endian machine, which is exactly
 /// what a 32-bit `BI_RGB` bitmap expects. If faces come out blue, the
 /// answer is `nv12_to_abgr` -- one identifier, and not the bitmap header.
+// -- a pop-out window (call-layout-plan.md stage 5) ---------------------------
+
+/// What the page asked the window to be. Sizes are CSS pixels.
+pub struct PopoutSpec {
+  pub title: String,
+  pub on_top: bool,
+  pub width: f64,
+  pub height: f64,
+}
+
+/// What a pop-out window tells its owner. `height` is the client height in
+/// **device** pixels, which is what the page's layer decision reads
+/// (`tile-size.ts`).
+#[derive(Clone, Copy, Debug)]
+pub enum PopoutEvent {
+  Resized { height: f64 },
+  Closed,
+}
+
+pub type PopoutSink = Arc<dyn Fn(PopoutEvent) + Send + Sync>;
+
+/// The frame window and its state, as raw values: created, used and
+/// destroyed on the tao event-loop thread only.
+struct Popout {
+  hwnd: usize,
+  /// A leaked `Box<PopoutState>`, behind the frame window's
+  /// `GWLP_USERDATA`; reclaimed by `PopoutGuard`.
+  state: usize,
+}
+
+/// Destroys the frame window and reclaims its state. Made and dropped on
+/// the main thread only, which is why `Popout` itself has no `Drop`: one
+/// dropped anywhere else leaks rather than destroying from the wrong thread.
+struct PopoutGuard(Popout);
+
+impl Drop for PopoutGuard {
+  fn drop(&mut self) {
+    // SAFETY: main thread (see the type's note). The state is reclaimed
+    // after the window is gone, so no window proc can be reading it.
+    unsafe {
+      let hwnd = HWND(self.0.hwnd as *mut c_void);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      let _ = DestroyWindow(hwnd);
+      drop(Box::from_raw(self.0.state as *mut PopoutState));
+    }
+  }
+}
+
+/// What the frame window's proc needs: the tile inside it, to keep it
+/// filling the client area, and the sink.
+struct PopoutState {
+  /// The tile's `HWND`, 0 until it exists.
+  tile: std::sync::atomic::AtomicUsize,
+  shared: Arc<Shared>,
+  sink: PopoutSink,
+  /// `Closed` is reported once, however many `WM_CLOSE`s arrive before the
+  /// owner destroys the window.
+  closed: AtomicBool,
+}
+
+const POPOUT_CLASS: &str = "WherryVideoPopout";
+static POPOUT_CLASS_NAME: OnceLock<Vec<u16>> = OnceLock::new();
+static POPOUT_CLASS_ATOM: OnceLock<u16> = OnceLock::new();
+
+fn popout_class_name() -> PCWSTR {
+  PCWSTR(POPOUT_CLASS_NAME.get_or_init(|| format!("{POPOUT_CLASS}\0").encode_utf16().collect()).as_ptr())
+}
+
+fn ensure_popout_class() -> u16 {
+  *POPOUT_CLASS_ATOM.get_or_init(|| {
+    // SAFETY: a plain class registration, as `ensure_class`.
+    unsafe {
+      let instance: HINSTANCE = GetModuleHandleW(PCWSTR::null()).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+      let class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(popout_proc),
+        hInstance: instance,
+        lpszClassName: popout_class_name(),
+        // Black behind the picture: what shows while the track is away and
+        // the tile hides.
+        hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        ..Default::default()
+      };
+      RegisterClassExW(&class)
+    }
+  })
+}
+
+/// The smallest client area the frame can be dragged to, CSS pixels.
+const POPOUT_MIN: (f64, f64) = (160.0, 90.0);
+
+/// The frame window, not yet shown, with its state behind `GWLP_USERDATA`.
+/// Main thread.
+unsafe fn make_popout_window(
+  spec: &PopoutSpec,
+  scale: f64,
+  sink: PopoutSink,
+  shared: Arc<Shared>,
+) -> Result<Popout, String> {
+  let atom = ensure_popout_class();
+  let instance: HINSTANCE = GetModuleHandleW(PCWSTR::null()).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+  let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+  let mut rect = RECT {
+    left: 0,
+    top: 0,
+    right: (spec.width.max(POPOUT_MIN.0) * scale).round() as i32,
+    bottom: (spec.height.max(POPOUT_MIN.1) * scale).round() as i32,
+  };
+  let _ = AdjustWindowRectEx(&mut rect, style, false, WINDOW_EX_STYLE(0));
+  let title: Vec<u16> = spec.title.encode_utf16().chain(std::iter::once(0)).collect();
+  let created = CreateWindowExW(
+    WINDOW_EX_STYLE(0),
+    popout_class_name(),
+    PCWSTR(title.as_ptr()),
+    style,
+    CW_USEDEFAULT,
+    CW_USEDEFAULT,
+    rect.right - rect.left,
+    rect.bottom - rect.top,
+    None,
+    None,
+    Some(instance),
+    None,
+  );
+  let hwnd = match created {
+    Ok(hwnd) if !hwnd.0.is_null() => hwnd,
+    Ok(_) => return Err("CreateWindowExW (pop-out) returned null".into()),
+    Err(e) => return Err(format!("CreateWindowExW (pop-out) failed (class atom {atom}): {e}")),
+  };
+  let state = Box::into_raw(Box::new(PopoutState {
+    tile: std::sync::atomic::AtomicUsize::new(0),
+    shared,
+    sink,
+    closed: AtomicBool::new(false),
+  })) as usize;
+  SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
+  apply_on_top(hwnd, spec.on_top);
+  Ok(Popout { hwnd: hwnd.0 as usize, state })
+}
+
+unsafe fn apply_on_top(hwnd: HWND, on_top: bool) {
+  let after = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+  let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/// Sizes the tile to the frame's client area and answers its height in
+/// device pixels. Main thread.
+unsafe fn fit_popout(hwnd: HWND, state: &PopoutState) -> i32 {
+  let mut client = RECT::default();
+  let _ = GetClientRect(hwnd, &mut client);
+  let (width, height) = ((client.right - client.left).max(0), (client.bottom - client.top).max(0));
+  let tile = state.tile.load(Ordering::Relaxed);
+  if tile != 0 {
+    // The window *is* the tile: the picture starts at its origin, and the
+    // presenter's swap chain follows `size` on its next frame.
+    *state.shared.video.lock().unwrap() = (0, 0, width, height);
+    *state.shared.size.lock().unwrap() = (width, height);
+    let tile = HWND(tile as *mut c_void);
+    let _ = SetWindowPos(tile, Some(HWND_TOP), 0, 0, width, height, SWP_NOACTIVATE);
+    let _ = InvalidateRect(Some(tile), None, false);
+  }
+  height
+}
+
+/// The frame window's proc: keep the tile filling it, report its size, and
+/// turn the close box into a hide and a `Closed` -- the destroy is the
+/// owner's, so the window and its tile always go together.
+///
+/// SAFETY: called on the thread that created the window. `GWLP_USERDATA`
+/// is a `PopoutState` that `PopoutGuard` reclaims only after clearing it
+/// and destroying the window.
+unsafe extern "system" fn popout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+  let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PopoutState;
+  match msg {
+    WM_SIZE if !state.is_null() => {
+      let state = &*state;
+      let height = fit_popout(hwnd, state);
+      // A minimised window measures 0x0; nobody is looking at it, and its
+      // size on restore arrives with the restore.
+      if wparam.0 as u32 != SIZE_MINIMIZED {
+        (state.sink)(PopoutEvent::Resized { height: height as f64 });
+      }
+      LRESULT(0)
+    }
+    WM_CLOSE => {
+      let _ = ShowWindow(hwnd, SW_HIDE);
+      if !state.is_null() && !(*state).closed.swap(true, Ordering::Relaxed) {
+        ((*state).sink)(PopoutEvent::Closed);
+      }
+      LRESULT(0)
+    }
+    WM_GETMINMAXINFO => {
+      let info = &mut *(lparam.0 as *mut MINMAXINFO);
+      let dpi = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
+      info.ptMinTrackSize.x = (POPOUT_MIN.0 * dpi).round() as i32;
+      info.ptMinTrackSize.y = (POPOUT_MIN.1 * dpi).round() as i32;
+      LRESULT(0)
+    }
+    // Moved to a monitor of another scale: take the size Windows suggests,
+    // and the `WM_SIZE` that follows refits the tile and reports it.
+    WM_DPICHANGED => {
+      let suggested = &*(lparam.0 as *const RECT);
+      let _ = SetWindowPos(
+        hwnd,
+        None,
+        suggested.left,
+        suggested.top,
+        suggested.right - suggested.left,
+        suggested.bottom - suggested.top,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+      );
+      LRESULT(0)
+    }
+    _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+  }
+}
+
+/// `WHERRY_DEV_TILE=popout` (debug builds): a pop-out window (stage 5) with
+/// no call, bound to capture.rs's synthetic sweep, so row D-121's mechanism
+/// half -- the window, the picture in it, its resize and its close box --
+/// can be read on the rig from the log and a `virsh screenshot` alone. With
+/// `WHERRY_DEV_POPOUT=resize,close` the window is resized at 5 s and closed
+/// at 10 s through the same messages a person's drag and click send; the
+/// tile is destroyed 2 s after the close, as video.rs does on `Closed`.
+#[cfg(debug_assertions)]
+fn dev_popout(app: &AppHandle) {
+  let app = app.clone();
+  std::thread::spawn(move || {
+    use livekit::track::LocalVideoTrack;
+    use livekit::webrtc::video_source::native::NativeVideoSource;
+    use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let closed = Arc::new(AtomicBool::new(false));
+    let seen = closed.clone();
+    let sink: PopoutSink = Arc::new(move |event| {
+      log::info!("voice: dev pop-out event {event:?}");
+      if let PopoutEvent::Closed = event {
+        seen.store(true, Ordering::Relaxed);
+      }
+    });
+    let spec = PopoutSpec { title: "Dev sweep · camera".into(), on_top: true, width: 400.0, height: 300.0 };
+    let (tile, height) = match Tile::create_popout(&app, spec, sink) {
+      Ok(made) => made,
+      Err(e) => {
+        log::warn!("voice: dev pop-out failed: {}", e.message);
+        return;
+      }
+    };
+    log::info!("voice: dev pop-out open, client {height} px tall");
+    let (w, h) = (640u32, 360u32);
+    let (sweep, track) = tauri::async_runtime::block_on(async move {
+      let source = NativeVideoSource::new(VideoResolution { width: w, height: h }, true);
+      let sweep = super::capture::Sweep::start(source.clone(), w, h, 30);
+      let track = LocalVideoTrack::create_video_track("dev-popout", RtcVideoSource::Native(source));
+      (sweep, track)
+    });
+    tile.bind(track.rtc_track());
+    for second in 1..=16 {
+      std::thread::sleep(std::time::Duration::from_secs(1));
+      if second % 4 == 0 {
+        log::info!(
+          "voice: dev pop-out -- after {second} s: {} drawn, {} dropped, {} skipped, closed={}",
+          tile.frames.load(Ordering::Relaxed),
+          tile.dropped.load(Ordering::Relaxed),
+          tile.skipped.load(Ordering::Relaxed),
+          closed.load(Ordering::Relaxed)
+        );
+      }
+      if closed.load(Ordering::Relaxed) && second >= 12 {
+        break;
+      }
+    }
+    if closed.load(Ordering::Relaxed) {
+      tile.destroy();
+      log::info!("voice: dev pop-out destroyed after the close");
+    } else {
+      std::mem::forget(tile);
+    }
+    std::mem::forget(sweep);
+    std::mem::forget(track);
+  });
+}
+
+/// `WHERRY_DEV_POPOUT=resize,close` (debug builds): render.rs's knob of the
+/// same name, for the rig. The resize is a `SetWindowPos` of the frame (its
+/// `WM_SIZE` refits the tile and reports, as a drag does) and the close is a
+/// posted `WM_CLOSE`, which is what the close box sends.
+#[cfg(debug_assertions)]
+fn dev_drive_popout(app: &AppHandle, popout: Arc<Mutex<Option<Popout>>>) {
+  use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+  let Ok(knob) = std::env::var("WHERRY_DEV_POPOUT") else { return };
+  let app = app.clone();
+  std::thread::spawn(move || {
+    for (word, after) in [("resize", 5), ("close", 5)] {
+      std::thread::sleep(std::time::Duration::from_secs(after));
+      if !knob.split(',').any(|w| w.trim() == word) {
+        continue;
+      }
+      log::info!("voice: dev pop-out -- {word}");
+      let popout = popout.clone();
+      let _ = app.run_on_main_thread(move || {
+        let Some(hwnd) = popout.lock().unwrap().as_ref().map(|p| p.hwnd) else { return };
+        // SAFETY: main thread, our own window, still alive (its `Popout`
+        // is taken out of the slot before it is destroyed).
+        unsafe {
+          let hwnd = HWND(hwnd as *mut c_void);
+          if word == "resize" {
+            let _ = SetWindowPos(hwnd, None, 0, 0, 1000, 600, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+          } else {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+          }
+        }
+      });
+    }
+  });
+}
+
 fn convert(
   buffer: &livekit::webrtc::video_frame::BoxVideoBuffer,
   width: u32,
@@ -987,8 +1408,11 @@ pub fn remember_app(_app: &AppHandle) {}
 /// Debug builds only, like every other `WHERRY_*` knob.
 #[cfg(debug_assertions)]
 pub fn dev_tile(app: &AppHandle) {
+  if std::env::var("WHERRY_DEV_TILE").ok().as_deref() == Some("popout") {
+    dev_popout(app);
+    return;
+  }
   use windows::Win32::Graphics::Gdi::ClientToScreen;
-  use windows::Win32::UI::HiDpi::GetDpiForWindow;
   use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW as GetStyle, GetWindowRect, IsWindowVisible,
   };

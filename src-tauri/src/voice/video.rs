@@ -38,7 +38,7 @@
 //   on the next.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use livekit::options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding};
 use livekit::prelude::*;
@@ -54,7 +54,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use super::capture::{self, Source, SourceSlot, VideoDevice};
-use super::render::{PageRect, Tile};
+use super::render::{PageRect, PopoutEvent, PopoutSpec, Tile};
 use super::screen_audio::{self, ScreenAudio};
 use super::{apply_key_index, current, emit, Event, VoiceError, VoiceResult};
 
@@ -1253,6 +1253,112 @@ pub fn voice_detach_video(tile: u64) -> VoiceResult<()> {
     if let Some(entry) = entry {
       entry.tile.destroy();
     }
+  }
+  Ok(())
+}
+
+// -- the pop-out window (call-layout-plan.md stage 5) ---------------------------
+
+/// The page's picture-in-picture where the pictures are native: a tile in a
+/// window of its own (render.rs's `create_popout`). Everything about it is a
+/// tile -- bound by `rebind_tiles`, unbound by `on_unsubscribed`, destroyed
+/// by a detach, a page reload or the call's teardown, which take the window
+/// with it -- on a surface of its own (`popout`) that the page never covers.
+/// The window's resizes and its close are the `voice_popout` event; when the
+/// person closes it the shell drops the tile itself, so a page that is gone
+/// cannot leave a hidden window holding a track.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoutArgs {
+  pub identity: String,
+  pub source: String,
+  pub title: String,
+  pub on_top: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopoutOpened {
+  pub tile: u64,
+  /// The content's height in device pixels, before any resize.
+  pub height: f64,
+}
+
+/// `voice_popout`'s payload. `kind` is `resized` or `closed`.
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct PopoutWire {
+  session: u64,
+  tile: u64,
+  kind: &'static str,
+  height: f64,
+}
+
+const POPOUT_EVENT: &str = "voice_popout";
+
+#[tauri::command]
+pub fn voice_popout_open(app: AppHandle, args: PopoutArgs) -> VoiceResult<PopoutOpened> {
+  use tauri::Emitter;
+  let (session, room, _) = current()?;
+  let source = source_of(&args.source)?;
+  if args.identity == "self" {
+    return Err(VoiceError::new("unsupported", "your own video does not pop out"));
+  }
+  let id = with_state(session, |state| {
+    state.next_tile += 1;
+    state.next_tile
+  });
+  let emitter = app.clone();
+  let sink: super::render::PopoutSink = Arc::new(move |event| {
+    let (kind, height) = match event {
+      PopoutEvent::Resized { height } => ("resized", height),
+      PopoutEvent::Closed => ("closed", 0.0),
+    };
+    let _ = emitter.emit(POPOUT_EVENT, PopoutWire { session, tile: id, kind, height });
+    if let PopoutEvent::Closed = event {
+      log::info!("voice: pop-out {id} closed by the person");
+      // Off the AppKit / window-proc callback: the destroy goes back
+      // through the main thread on its own.
+      tauri::async_runtime::spawn(async move {
+        let _ = voice_detach_video(id);
+      });
+    }
+  });
+  // A screen opens larger than a camera: it is usually there to be read.
+  let (width, height) = if source == TrackSource::Screenshare { (640.0, 360.0) } else { (400.0, 300.0) };
+  let spec = PopoutSpec { title: args.title, on_top: args.on_top, width, height };
+  let (tile, height) = Tile::create_popout(&app, spec, sink)?;
+  let mut tile = Some(tile);
+  let stored = with_live_state(session, |state| {
+    if let Some(tile) = tile.take() {
+      state.tiles.insert(
+        id,
+        TileEntry { identity: args.identity.clone(), source, surface: "popout".into(), tile, placement_logged: None },
+      );
+    }
+  })
+  .is_some();
+  if !stored {
+    // The call ended while the window opened: a tile nobody holds would
+    // keep its window up for the life of the process.
+    if let Some(tile) = tile {
+      tile.destroy();
+    }
+    return Err(VoiceError::new("not_connected", "the call ended while the window was opening"));
+  }
+  rebind_tiles(session, &room);
+  log::info!("voice: pop-out {id} for {}/{} ({height:.0} px tall)", args.identity, word_of(source));
+  Ok(PopoutOpened { tile: id, height })
+}
+
+#[tauri::command]
+pub fn voice_popout_set_on_top(tile: u64, on_top: bool) -> VoiceResult<()> {
+  if let Some(session) = super::session_id() {
+    with_state(session, |state| {
+      if let Some(entry) = state.tiles.get(&tile) {
+        entry.tile.set_on_top(on_top);
+      }
+    });
   }
   Ok(())
 }

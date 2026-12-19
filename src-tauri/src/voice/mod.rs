@@ -1360,6 +1360,11 @@ pub struct Probe {
   /// `screenShareAudioAsk`). Absent from an older shell, which reads false,
   /// and a page then never asks a macOS shell for sound it cannot carry.
   screen_audio: bool,
+  /// The shell can put a received track in a window of its own
+  /// (`voice_popout_open`; call-layout-plan.md stage 5). The page offers
+  /// its picture-in-picture entry on this, so a shell older than the
+  /// command never shows a button that would fail.
+  pop_out: bool,
 }
 
 /// Whether a share's sound can be carried: Windows' process loopback, or
@@ -1388,6 +1393,7 @@ pub fn voice_probe(app: AppHandle) -> VoiceResult<Probe> {
     screen_capture: cfg!(any(target_os = "macos", target_os = "windows")),
     video_render: cfg!(any(target_os = "macos", target_os = "windows")),
     screen_audio: screen_audio_capable(),
+    pop_out: cfg!(any(target_os = "macos", target_os = "windows")),
     recording_devices: audio.recording_devices().count(),
     playout_devices: audio.playout_devices().count(),
     aec: format!("{:?}", audio.active_aec_type()),

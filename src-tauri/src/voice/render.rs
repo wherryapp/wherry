@@ -260,6 +260,8 @@ struct Views {
 
 pub struct Tile {
   views: Arc<Mutex<Option<Views>>>,
+  /// The window a pop-out tile fills, `None` for a tile on the page.
+  popout: Option<Arc<Mutex<Option<Popout>>>>,
   alive: Arc<AtomicBool>,
   /// The two reasons a tile is hidden, kept apart so one cannot undo the
   /// other: the page said it is off screen, or its surface is covered.
@@ -303,6 +305,51 @@ unsafe fn webview_frame(content: *mut AnyObject) -> NSRect {
   msg_send![content, bounds]
 }
 
+/// Builds the container, the layer-hosting video view and the layer, hidden,
+/// and adds the container to `parent` above everything in it. Main thread.
+///
+/// `fill` makes both views follow `parent`'s size by autoresizing, which is
+/// what a pop-out wants (its tile *is* the window); a page tile is placed
+/// by the page's rect reports instead.
+unsafe fn make_views(parent: *mut AnyObject, fill: bool) -> Views {
+  let bounds: NSRect = if fill {
+    msg_send![parent, bounds]
+  } else {
+    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+  };
+  let container: *mut AnyObject = msg_send![class!(NSView), alloc];
+  let container: *mut AnyObject = msg_send![container, initWithFrame: bounds];
+  // macOS 14 made NSView stop clipping its subviews by default.
+  let clips_selector = objc2::sel!(setClipsToBounds:);
+  let responds: bool = msg_send![container, respondsToSelector: clips_selector];
+  if responds {
+    let _: () = msg_send![container, setClipsToBounds: true];
+  }
+  let _: () = msg_send![container, setHidden: true];
+
+  let video: *mut AnyObject = msg_send![class!(NSView), alloc];
+  let video: *mut AnyObject = msg_send![video, initWithFrame: bounds];
+  let layer: *mut AnyObject = msg_send![class!(AVSampleBufferDisplayLayer), new];
+  let _: () = msg_send![layer, setVideoGravity: AVLayerVideoGravityResizeAspect];
+  let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
+  let cg: *mut AnyObject = msg_send![black, CGColor];
+  let _: () = msg_send![layer, setBackgroundColor: cg];
+  // Layer-hosting: the layer is set *before* wantsLayer, which is
+  // what makes AppKit treat it as ours rather than its own backing.
+  let _: () = msg_send![video, setLayer: layer];
+  let _: () = msg_send![video, setWantsLayer: true];
+  if fill {
+    // NSViewWidthSizable | NSViewHeightSizable.
+    let _: () = msg_send![container, setAutoresizingMask: 18usize];
+    let _: () = msg_send![video, setAutoresizingMask: 18usize];
+  }
+  let _: () = msg_send![container, addSubview: video];
+  let nil: *mut AnyObject = std::ptr::null_mut();
+  // NSWindowAbove == 1: at the end of the list, above the webview.
+  let _: () = msg_send![parent, addSubview: container, positioned: 1isize, relativeTo: nil];
+  Views { container: container as usize, video: video as usize, layer: layer as usize }
+}
+
 impl Tile {
   /// Creates the views on the main thread, hidden, and binds nothing yet.
   pub fn create(app: &AppHandle) -> Result<Tile, VoiceError> {
@@ -322,37 +369,7 @@ impl Tile {
               return;
             }
           };
-          let zero = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-          let container: *mut AnyObject = msg_send![class!(NSView), alloc];
-          let container: *mut AnyObject = msg_send![container, initWithFrame: zero];
-          // macOS 14 made NSView stop clipping its subviews by default.
-          let clips_selector = objc2::sel!(setClipsToBounds:);
-          let responds: bool = msg_send![container, respondsToSelector: clips_selector];
-          if responds {
-            let _: () = msg_send![container, setClipsToBounds: true];
-          }
-          let _: () = msg_send![container, setHidden: true];
-
-          let video: *mut AnyObject = msg_send![class!(NSView), alloc];
-          let video: *mut AnyObject = msg_send![video, initWithFrame: zero];
-          let layer: *mut AnyObject = msg_send![class!(AVSampleBufferDisplayLayer), new];
-          let _: () = msg_send![layer, setVideoGravity: AVLayerVideoGravityResizeAspect];
-          let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
-          let cg: *mut AnyObject = msg_send![black, CGColor];
-          let _: () = msg_send![layer, setBackgroundColor: cg];
-          // Layer-hosting: the layer is set *before* wantsLayer, which is
-          // what makes AppKit treat it as ours rather than its own backing.
-          let _: () = msg_send![video, setLayer: layer];
-          let _: () = msg_send![video, setWantsLayer: true];
-          let _: () = msg_send![container, addSubview: video];
-          let nil: *mut AnyObject = std::ptr::null_mut();
-          // NSWindowAbove == 1: at the end of the list, above the webview.
-          let _: () = msg_send![content, addSubview: container, positioned: 1isize, relativeTo: nil];
-          *slot.lock().unwrap() = Some(Views {
-            container: container as usize,
-            video: video as usize,
-            layer: layer as usize,
-          });
+          *slot.lock().unwrap() = Some(make_views(content, false));
           let _ = tx.send(Ok(()));
         }
       })
@@ -362,8 +379,60 @@ impl Tile {
       Ok(Err(message)) => return Err(VoiceError::new("tile_failed", message)),
       Err(_) => return Err(VoiceError::new("tile_failed", "the main thread did not answer")),
     }
-    Ok(Tile {
+    Ok(Tile::around(views, None, app))
+  }
+
+  /// A tile in a window of its own (call-layout-plan.md stage 5): a plain
+  /// titled, resizable `NSWindow` with no webview in it, the tile filling
+  /// its content view. Answers the tile and the content's height in device
+  /// pixels, the first reading of what `sink` reports on every resize.
+  ///
+  /// The window is the tile's: `destroy` closes and releases it, so every
+  /// path that ends a tile (a detach, a page reload, the call's teardown)
+  /// ends its window too. The person closing it is reported through `sink`
+  /// and nothing more; what follows is the caller's.
+  pub fn create_popout(app: &AppHandle, spec: PopoutSpec, sink: PopoutSink) -> Result<(Tile, f64), VoiceError> {
+    // Through the main window's handle only for `run_on_main_thread`.
+    let window = window_of(app)?;
+    let views: Arc<Mutex<Option<Views>>> = Arc::new(Mutex::new(None));
+    let popout: Arc<Mutex<Option<Popout>>> = Arc::new(Mutex::new(None));
+    let (tx, rx) = std::sync::mpsc::channel::<f64>();
+    let slot = views.clone();
+    let popout_slot = popout.clone();
+    window
+      .run_on_main_thread(move || {
+        // SAFETY: main thread; the window is alloc'd here and released by
+        // `destroy`, the observers are removed there before it.
+        unsafe {
+          let (window, height) = make_popout_window(&spec);
+          let content: *mut AnyObject = msg_send![window, contentView];
+          let made = make_views(content, true);
+          let layer = made.layer;
+          let scale: f64 = msg_send![window, backingScaleFactor];
+          let _: () = msg_send![layer as *mut AnyObject, setContentsScale: scale];
+          *slot.lock().unwrap() = Some(made);
+          let observers = observe_popout(window, layer, sink);
+          *popout_slot.lock().unwrap() = Some(Popout { window: window as usize, observers });
+          let _ = tx.send(height);
+        }
+      })
+      .map_err(|e| VoiceError::new("main_thread", e.to_string()))?;
+    let height = rx
+      .recv_timeout(std::time::Duration::from_secs(3))
+      .map_err(|_| VoiceError::new("tile_failed", "the main thread did not answer"))?;
+    #[cfg(debug_assertions)]
+    dev_drive_popout(app, popout.clone());
+    let tile = Tile::around(views, Some(popout), app);
+    // The window is the tile's whole surface and nothing of the page's
+    // can cover it, so it is on screen from the start.
+    tile.visible.store(true, Ordering::Relaxed);
+    Ok((tile, height))
+  }
+
+  fn around(views: Arc<Mutex<Option<Views>>>, popout: Option<Arc<Mutex<Option<Popout>>>>, app: &AppHandle) -> Tile {
+    Tile {
       views,
+      popout,
       alive: Arc::new(AtomicBool::new(true)),
       visible: Arc::new(AtomicBool::new(false)),
       covered: Arc::new(AtomicBool::new(false)),
@@ -374,7 +443,17 @@ impl Tile {
       placements: Arc::new(AtomicU64::new(0)),
       task: Mutex::new(None),
       app: app.clone(),
-    })
+    }
+  }
+
+  /// A pop-out's *Keep on top*; nothing for a tile on the page.
+  pub fn set_on_top(&self, on_top: bool) {
+    let Some(popout) = self.popout.clone() else { return };
+    let _ = self.app.run_on_main_thread(move || unsafe {
+      if let Some(popout) = popout.lock().unwrap().as_ref() {
+        apply_on_top(popout.window as *mut AnyObject, on_top);
+      }
+    });
   }
 
   pub fn is_bound(&self) -> bool {
@@ -600,6 +679,10 @@ impl Tile {
   /// The page's report: where the tile is (`frame`), what it is clipped to
   /// (`clip`, its scroller), and whether it is on screen at all.
   pub fn set_rect(&self, clip: PageRect, frame: PageRect, visible: bool) {
+    // A pop-out fills its own window; the page has no rect for it.
+    if self.popout.is_some() {
+      return;
+    }
     self.visible.store(visible, Ordering::Relaxed);
     let views = self.views.clone();
     let hidden = self.hidden();
@@ -663,7 +746,18 @@ impl Tile {
       task.abort();
     }
     let views = self.views.clone();
+    let popout = self.popout.clone();
     let _ = self.app.run_on_main_thread(move || unsafe {
+      // The observers first, so no notification the close sends below can
+      // reach a sink whose tile is gone.
+      let window = popout.and_then(|p| p.lock().unwrap().take()).map(|popout| {
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        for token in popout.observers {
+          let _: () = msg_send![center, removeObserver: token as *mut AnyObject];
+          let _: () = msg_send![token as *mut AnyObject, release];
+        }
+        popout.window as *mut AnyObject
+      });
       if let Some(views) = views.lock().unwrap().take() {
         let container = views.container as *mut AnyObject;
         let layer = views.layer as *mut AnyObject;
@@ -674,6 +768,12 @@ impl Tile {
         let _: () = msg_send![views.video as *mut AnyObject, release];
         let _: () = msg_send![container, release];
         let _: () = msg_send![layer, release];
+      }
+      if let Some(window) = window {
+        // Closing one the person already closed is a no-op; the release
+        // balances the alloc (`releasedWhenClosed` is off).
+        let _: () = msg_send![window, close];
+        let _: () = msg_send![window, release];
       }
     });
   }
@@ -702,4 +802,158 @@ pub fn remember_app(app: &AppHandle) {
 
 fn slot_app() -> AppHandle {
   APP.lock().unwrap().clone().expect("render::remember_app before any tile")
+}
+
+// -- a pop-out window (call-layout-plan.md stage 5) ---------------------------
+
+/// What the page asked the window to be. Sizes are points (CSS pixels).
+pub struct PopoutSpec {
+  pub title: String,
+  pub on_top: bool,
+  pub width: f64,
+  pub height: f64,
+}
+
+/// What a pop-out window tells its owner. `height` is the content's height
+/// in **device** pixels, which is what the page's layer decision reads
+/// (`tile-size.ts`).
+#[derive(Clone, Copy, Debug)]
+pub enum PopoutEvent {
+  Resized { height: f64 },
+  Closed,
+}
+
+pub type PopoutSink = Arc<dyn Fn(PopoutEvent) + Send + Sync>;
+
+/// The window and its notification observers, as retained raw pointers:
+/// created, used and released on the main thread only.
+struct Popout {
+  window: usize,
+  observers: Vec<usize>,
+}
+
+const NS_WINDOW_STYLE: usize = 1 | 2 | 4 | 8; // titled, closable, miniaturizable, resizable
+const NS_BACKING_STORE_BUFFERED: usize = 2;
+const NS_NORMAL_WINDOW_LEVEL: isize = 0;
+const NS_FLOATING_WINDOW_LEVEL: isize = 3;
+/// `canJoinAllSpaces | fullScreenAuxiliary`: a window kept on top follows
+/// the person to another Space and over a full-screen app, as the browser's
+/// own picture-in-picture does.
+const NS_ON_TOP_COLLECTION: usize = (1 << 0) | (1 << 8);
+const NS_DEFAULT_COLLECTION: usize = 0;
+
+/// The window, centred and shown without taking key, and its content's
+/// height in device pixels. Main thread.
+unsafe fn make_popout_window(spec: &PopoutSpec) -> (*mut AnyObject, f64) {
+  let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(spec.width.max(160.0), spec.height.max(90.0)));
+  let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+  let window: *mut AnyObject = msg_send![
+    window,
+    initWithContentRect: rect,
+    styleMask: NS_WINDOW_STYLE,
+    backing: NS_BACKING_STORE_BUFFERED,
+    defer: false
+  ];
+  // Ours to release, in `destroy`, whether or not the person closed it.
+  let _: () = msg_send![window, setReleasedWhenClosed: false];
+  let title = objc2_foundation::NSString::from_str(&spec.title);
+  let _: () = msg_send![window, setTitle: &*title];
+  let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
+  let _: () = msg_send![window, setBackgroundColor: black];
+  let _: () = msg_send![window, setContentMinSize: NSSize::new(160.0, 90.0)];
+  apply_on_top(window, spec.on_top);
+  let _: () = msg_send![window, center];
+  let nil: *mut AnyObject = std::ptr::null_mut();
+  // `orderFront:`, not `makeKeyAndOrderFront:`: the window appears without
+  // taking the keyboard from the page the person clicked in.
+  let _: () = msg_send![window, orderFront: nil];
+  (window, content_height_px(window))
+}
+
+unsafe fn apply_on_top(window: *mut AnyObject, on_top: bool) {
+  let level = if on_top { NS_FLOATING_WINDOW_LEVEL } else { NS_NORMAL_WINDOW_LEVEL };
+  let _: () = msg_send![window, setLevel: level];
+  let behaviour = if on_top { NS_ON_TOP_COLLECTION } else { NS_DEFAULT_COLLECTION };
+  let _: () = msg_send![window, setCollectionBehavior: behaviour];
+}
+
+unsafe fn content_height_px(window: *mut AnyObject) -> f64 {
+  let content: *mut AnyObject = msg_send![window, contentView];
+  let bounds: NSRect = msg_send![content, bounds];
+  let scale: f64 = msg_send![window, backingScaleFactor];
+  bounds.size.height * scale
+}
+
+/// Three notifications, on the main queue: a resize and a backing-scale
+/// change (moved to another display) report the new height and keep the
+/// layer sharp; the close reports `Closed`. Answers the observer tokens,
+/// retained, for `destroy` to remove.
+unsafe fn observe_popout(window: *mut AnyObject, layer: usize, sink: PopoutSink) -> Vec<usize> {
+  use block2::RcBlock;
+  let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+  let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+  let window_addr = window as usize;
+  let mut tokens = Vec::new();
+  let mut observe = |name: &str, block: RcBlock<dyn Fn(*mut AnyObject)>| {
+    let name = objc2_foundation::NSString::from_str(name);
+    let token: *mut AnyObject = msg_send![
+      center,
+      addObserverForName: &*name,
+      object: window,
+      queue: queue,
+      usingBlock: &*block
+    ];
+    if !token.is_null() {
+      let _: *mut AnyObject = msg_send![token, retain];
+      tokens.push(token as usize);
+    }
+  };
+  for name in ["NSWindowDidResizeNotification", "NSWindowDidChangeBackingPropertiesNotification"] {
+    let sink = sink.clone();
+    observe(
+      name,
+      RcBlock::new(move |_note: *mut AnyObject| {
+        let window = window_addr as *mut AnyObject;
+        let scale: f64 = msg_send![window, backingScaleFactor];
+        let _: () = msg_send![layer as *mut AnyObject, setContentsScale: scale];
+        sink(PopoutEvent::Resized { height: content_height_px(window) });
+      }),
+    );
+  }
+  observe(
+    "NSWindowWillCloseNotification",
+    RcBlock::new(move |_note: *mut AnyObject| sink(PopoutEvent::Closed)),
+  );
+  tokens
+}
+
+/// `WHERRY_DEV_POPOUT=resize,close` (debug builds): five seconds after a
+/// pop-out opens, set its content to 800x450 points through AppKit, and five
+/// after that close it as its close button does (`performClose:`), so rows
+/// D-120's resize and close halves can be read from the log with nobody at
+/// the pointer. Either word alone does only that half. The same
+/// notifications a person's drag and click send, not a shortcut around them.
+#[cfg(debug_assertions)]
+fn dev_drive_popout(app: &AppHandle, popout: Arc<Mutex<Option<Popout>>>) {
+  let Ok(knob) = std::env::var("WHERRY_DEV_POPOUT") else { return };
+  let app = app.clone();
+  std::thread::spawn(move || {
+    for (word, after) in [("resize", 5), ("close", 5)] {
+      std::thread::sleep(std::time::Duration::from_secs(after));
+      if !knob.split(',').any(|w| w.trim() == word) {
+        continue;
+      }
+      log::info!("voice: dev pop-out -- {word}");
+      let popout = popout.clone();
+      let _ = app.run_on_main_thread(move || unsafe {
+        let Some(window) = popout.lock().unwrap().as_ref().map(|p| p.window as *mut AnyObject) else { return };
+        if word == "resize" {
+          let _: () = msg_send![window, setContentSize: NSSize::new(800.0, 450.0)];
+        } else {
+          let nil: *mut AnyObject = std::ptr::null_mut();
+          let _: () = msg_send![window, performClose: nil];
+        }
+      });
+    }
+  });
 }

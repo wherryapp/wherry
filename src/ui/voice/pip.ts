@@ -2,8 +2,10 @@
 // the element and why it lives where it does are PipHost.tsx's.
 
 import { useSyncExternalStore } from "react";
+import { loadVoicePrefs } from "../../voice/prefs";
 import type { VideoSource } from "../../voice/rules";
 import { voice } from "../../voice/session";
+import type { PopOut } from "../../voice/transport";
 import { createTileSizeReporter, devicePixelRatioNow } from "./tile-size";
 
 export type PipTarget = { identity: string; source: VideoSource; name: string };
@@ -15,6 +17,9 @@ let stopResize: (() => void) | null = null;
 /** The open PiP window, kept so that a swap of what it shows (no new
  *  `requestPictureInPicture`, so no new window object) still follows it. */
 let pipWindow: PictureInPictureWindow | null = null;
+/** The desktop engine's window instead, where the pictures are native and
+ *  the browser has nothing to show (call-layout-plan.md stage 5). */
+let popOut: PopOut | null = null;
 const listeners = new Set<() => void>();
 
 function publish(next: PipTarget | null): void {
@@ -39,6 +44,8 @@ export function releasePictureInPicture(): void {
   stopResize?.();
   stopResize = null;
   pipWindow = null;
+  popOut?.close();
+  popOut = null;
   detach?.();
   detach = null;
   if (current) {
@@ -116,6 +123,12 @@ function metadata(element: HTMLVideoElement): Promise<void> {
  * function the button calls rather than state a component reacts to.
  */
 export async function openPictureInPicture(target: PipTarget): Promise<void> {
+  // One entry, two mechanisms: the transport's capability decides.
+  const capabilities = voice.getState().capabilities;
+  if (!capabilities.pictureInPicture && capabilities.popOut) {
+    await openPopOut(target);
+    return;
+  }
   const element = host;
   if (!element) return;
   if (current && current.identity === target.identity && current.source === target.source) {
@@ -153,4 +166,55 @@ export async function openPictureInPicture(target: PipTarget): Promise<void> {
 export function setPictureInPictureHost(node: HTMLVideoElement | null): void {
   if (node === null && host) closePictureInPicture();
   host = node;
+}
+
+/**
+ * The native engine's picture-in-picture: a window the shell makes and
+ * draws into (`voice.popOut`). Everything else is the browser path's: one
+ * window at a time, the `pip` tile kind for the subscription, the window's
+ * height for the layer, and PipHost closing it when the track or the call
+ * goes. No gesture is needed, and no element: the picture is the shell's.
+ */
+async function openPopOut(target: PipTarget): Promise<void> {
+  if (current && current.identity === target.identity && current.source === target.source) {
+    return;
+  }
+  releasePictureInPicture();
+  publish(target);
+  voice.setTileVisible(target.identity, target.source, true, "pip");
+  const reporter = createTileSizeReporter((size) =>
+    voice.setTileSize(target.identity, target.source, "pip", size),
+  );
+  stopResize = () => reporter.dispose();
+  try {
+    const opened = await voice.popOut(
+      target.identity,
+      target.source,
+      { title: `${target.name} · ${target.source}`, onTop: loadVoicePrefs().popOutOnTop },
+      {
+        resized: (height) => {
+          if (current === target) reporter.measure(height);
+        },
+        closed: () => {
+          if (current !== target) return;
+          // The shell has already let the window go.
+          popOut = null;
+          releasePictureInPicture();
+        },
+      },
+    );
+    // Swapped or closed while the window opened: the newer call owns it.
+    if (current !== target) {
+      opened.close();
+      return;
+    }
+    popOut = opened;
+  } catch {
+    if (current === target) releasePictureInPicture();
+  }
+}
+
+/** The *Keep on top* setting changed: apply it to the open window. */
+export function setPopOutOnTop(onTop: boolean): void {
+  popOut?.setOnTop(onTop);
 }

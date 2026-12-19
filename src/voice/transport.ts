@@ -62,6 +62,36 @@ export type TransportCapabilities = {
    *  browser has it; never the native one, whose pictures are not in the
    *  page (docs/prompts/call-layout-plan.md, stages 2 and 5). */
   pictureInPicture: boolean;
+  /** ... and can put a received track in a window of its own that the
+   *  shell creates (`popOut`): the native engine's picture-in-picture,
+   *  where the pictures are not in the page (call-layout-plan.md stage 5).
+   *  The page offers one *Picture in picture* entry when either this or
+   *  `pictureInPicture` is true; this one decides which mechanism. */
+  popOut: boolean;
+};
+
+/** What a pop-out window is asked to be. */
+export type PopOutOptions = {
+  /** The window's title: whose picture, and which (`Name · screen`). */
+  title: string;
+  /** Kept above other applications' windows. */
+  onTop: boolean;
+};
+
+/** What a pop-out window reports back. */
+export type PopOutEvents = {
+  /** Its picture's height in device pixels, on open and on every resize,
+   *  for the layer decision (`ui/voice/tile-size.ts`). */
+  resized(heightDevicePx: number): void;
+  /** The person closed it. The transport has already let go of it. */
+  closed(): void;
+};
+
+/** An open pop-out window. */
+export type PopOut = {
+  /** Close it; safe to call twice and after `closed`. */
+  close(): void;
+  setOnTop(onTop: boolean): void;
 };
 
 /**
@@ -460,6 +490,21 @@ export interface VoiceTransport {
     element: HTMLVideoElement,
     surface: VideoSurface,
   ): () => void;
+
+  /**
+   * Put a remote track in a window of its own (call-layout-plan.md stage
+   * 5), where `capabilities().popOut` says so; rejects anywhere else. The
+   * window is the transport's and ends with the call, the track's
+   * subscription is the session's (`setTileVisible(..., "pip")`), and when
+   * it should close otherwise (the share stopped, the person left) is the
+   * page's decision, made as for the browser's picture-in-picture.
+   */
+  popOut(
+    identity: string,
+    source: VideoSource,
+    options: PopOutOptions,
+    events: PopOutEvents,
+  ): Promise<PopOut>;
 
   /**
    * Something is drawn over `surface`, or no longer is (ui/back.ts's

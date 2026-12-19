@@ -53,6 +53,9 @@ import type {
   FrameTransformKind,
   OrphanedCall,
   OrphanedTransport,
+  PopOut,
+  PopOutEvents,
+  PopOutOptions,
   ScreenChoice,
   ScreenSource,
   TransportCapabilities,
@@ -132,6 +135,15 @@ type NativeEvent = { session: number } & (
   // unmuted or unpublished -- a moderator's included (mod.rs `Event::Local`).
   | { kind: "local"; micOpen: boolean; camera: boolean; screen: boolean }
 );
+
+/** video.rs's `PopoutWire`: a pop-out window resized (`height` in device
+ *  pixels) or was closed by the person. */
+type NativePopOutEvent = {
+  session: number;
+  tile: number;
+  kind: "resized" | "closed";
+  height: number;
+};
 
 type NativeDevices = {
   inputs: { deviceId: string; label: string }[];
@@ -284,6 +296,10 @@ function rectOf(element: Element): Rect {
 export class NativeTransport implements VoiceTransport {
   #invoke: Invoke | null = null;
   #unlisten: (() => void) | null = null;
+  /** The `voice_popout` listener, made by the first pop-out of a call. */
+  #unlistenPopOut: (() => void) | null = null;
+  /** Open pop-out windows by tile id, for the shell's `voice_popout` events. */
+  #popOuts = new Map<number, PopOutEvents>();
   #session: number | null = null;
   /** Events that arrived while connect was in flight, replayed once the
    *  session id is known -- the shell starts emitting before the connect
@@ -554,6 +570,10 @@ export class NativeTransport implements VoiceTransport {
   #release(): void {
     this.#unlisten?.();
     this.#unlisten = null;
+    this.#unlistenPopOut?.();
+    this.#unlistenPopOut = null;
+    // The shell closes the windows with the session's tiles.
+    this.#popOuts.clear();
     this.#unlistenDevices?.();
     this.#unlistenDevices = null;
     this.#stopWatch();
@@ -731,9 +751,11 @@ export class NativeTransport implements VoiceTransport {
       camera: video,
       screen: video || probe?.screenCapture === true,
       renderVideo: video || probe?.videoRender === true,
-      // The pictures are native windows, not page elements; the desktop
-      // pop-out is call-layout-plan.md stage 5.
+      // The pictures are native windows, not page elements: no element to
+      // hand the browser. The shell's own window instead (stage 5), from a
+      // shell new enough to have the command.
       pictureInPicture: false,
+      popOut: probe?.popOut === true && (video || probe?.videoRender === true),
     };
   }
 
@@ -895,6 +917,73 @@ export class NativeTransport implements VoiceTransport {
     entry.stop();
     if (entry.id !== null) {
       void this.#invoke?.("voice_detach_video", { tile: entry.id }).catch(() => {});
+    }
+  }
+
+  /**
+   * The shell's window (video.rs's `voice_popout_open`): a tile like any
+   * other on the shell's side, on a surface the page never covers, whose
+   * resizes and close come back as `voice_popout` events. The shell drops
+   * the tile itself when the person closes the window; `close` is the
+   * page's own ending (the share stopped, the call page decided).
+   */
+  async popOut(
+    identity: string,
+    source: VideoSource,
+    options: PopOutOptions,
+    events: PopOutEvents,
+  ): Promise<PopOut> {
+    const invoke = this.#invoke;
+    const session = this.#session;
+    if (!invoke || session === null || !this.capabilities().popOut) {
+      throw new Error("no pop-out window on this engine");
+    }
+    if (!this.#unlistenPopOut) {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<NativePopOutEvent>("voice_popout", (e) =>
+        this.#onPopOutEvent(e.payload),
+      );
+      // A hang-up, or another pop-out's listener, while this one waited.
+      if (this.#session !== session || this.#unlistenPopOut) unlisten();
+      else this.#unlistenPopOut = unlisten;
+      if (this.#session !== session) throw new Error("the call ended");
+    }
+    const opened = await invoke<{ tile: number; height: number }>("voice_popout_open", {
+      args: { identity, source, title: options.title, onTop: options.onTop },
+    });
+    const tile = opened.tile;
+    if (this.#session !== session) {
+      void invoke("voice_detach_video", { tile }).catch(() => {});
+      throw new Error("the call ended");
+    }
+    this.#popOuts.set(tile, events);
+    events.resized(opened.height);
+    let open = true;
+    return {
+      close: () => {
+        if (!open) return;
+        open = false;
+        this.#popOuts.delete(tile);
+        if (this.#session === session) {
+          void invoke("voice_detach_video", { tile }).catch(() => {});
+        }
+      },
+      setOnTop: (onTop) => {
+        if (!open || this.#session !== session) return;
+        void invoke("voice_popout_set_on_top", { tile, onTop }).catch(() => {});
+      },
+    };
+  }
+
+  #onPopOutEvent(payload: NativePopOutEvent): void {
+    if (payload.session !== this.#session) return;
+    const events = this.#popOuts.get(payload.tile);
+    if (!events) return;
+    if (payload.kind === "closed") {
+      this.#popOuts.delete(payload.tile);
+      events.closed();
+    } else if (payload.kind === "resized") {
+      events.resized(payload.height);
     }
   }
 
