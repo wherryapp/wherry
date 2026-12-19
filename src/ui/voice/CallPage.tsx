@@ -33,7 +33,22 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBackLayer, useOverlayDepth } from "../back";
-import { Button, IconButton, LayoutIcon, LockIcon, Popover, XIcon } from "../kit";
+import {
+  Button,
+  IconButton,
+  LayoutIcon,
+  LockIcon,
+  MicOffIcon,
+  Popover,
+  ScreenShareIcon,
+  SpeakerIcon,
+  UsersIcon,
+  VideoIcon,
+  XIcon,
+} from "../kit";
+import { UserAvatar } from "../UserAvatar";
+import { openProfile } from "../profile";
+import { participantRows } from "./participants";
 import { CallControls } from "./CallControls";
 import { voice, type VoiceState } from "../../voice/session";
 import { tilesDrawAbovePage } from "../../voice/rules";
@@ -261,6 +276,80 @@ function LayoutMenu({
   );
 }
 
+/**
+ * Who is in the call. A Popover, never a panel in the page: a native tile is
+ * drawn above everything the page paints, so the list must not sit over one.
+ * Opening it registers a back layer (the Popover does), which the page reports
+ * as a covered surface.
+ */
+function ParticipantsMenu({
+  anchor,
+  state,
+  selfName,
+  selfUserId,
+  onClose,
+}: {
+  anchor: HTMLElement | null;
+  state: VoiceState;
+  selfName: string;
+  selfUserId: string;
+  onClose: () => void;
+}) {
+  const rows = participantRows(
+    {
+      userId: selfUserId,
+      name: selfName,
+      micMuted: state.micMuted,
+      cameraOn: state.camera.on && !state.camera.paused,
+      sharing: state.screen.on,
+    },
+    state.participants,
+  );
+  return (
+    <Popover anchor={anchor} onClose={onClose} label="Participants">
+      <ul className="w-72 py-1" aria-label="Participants">
+        {rows.map((row) => (
+          <li key={row.key} className="flex items-center gap-2 px-2 py-1.5">
+            <button
+              type="button"
+              disabled={row.self}
+              onClick={(event) =>
+                openProfile({
+                  userId: row.userId,
+                  anchor: event.currentTarget,
+                  hint: null,
+                })
+              }
+              className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
+            >
+              <UserAvatar userId={row.userId} name={row.name} size="sm" />
+              <span className="min-w-0 flex-1 truncate text-sm">{row.name}</span>
+            </button>
+            <span className="flex shrink-0 items-center gap-1 text-neutral-500 dark:text-neutral-400">
+              {row.speaking && <SpeakerIcon className="h-4 w-4 text-accent-400" />}
+              {row.micMuted && <MicOffIcon className="h-4 w-4" />}
+              {row.cameraOn && <VideoIcon className="h-4 w-4" />}
+              {row.sharing && <ScreenShareIcon className="h-4 w-4" />}
+            </span>
+            {!row.self && (
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                defaultValue={row.volume}
+                aria-label={`Volume for ${row.name}`}
+                onChange={(event) => voice.setVolume(row.userId, Number(event.currentTarget.value))}
+                className="w-16 shrink-0"
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </Popover>
+  );
+}
+
 export function CallPage({
   state,
   title,
@@ -279,6 +368,7 @@ export function CallPage({
   const layer = useBackLayer(true, onClose);
   const layout = useVoicePrefs().callLayout;
   const [layoutAnchor, setLayoutAnchor] = useState<HTMLElement | null>(null);
+  const [peopleAnchor, setPeopleAnchor] = useState<HTMLElement | null>(null);
   const [setBox, box] = useContentSize();
   // The divider's size while it is being dragged; saved on release only.
   const [liveStripSize, setLiveStripSize] = useState<number | null>(null);
@@ -490,6 +580,16 @@ export function CallPage({
             {state.quality === "lost" && " · connection lost"}
           </span>
         </span>
+        <IconButton
+          label="Participants"
+          onClick={(event) => setPeopleAnchor(peopleAnchor ? null : event.currentTarget)}
+          className="!text-neutral-300 hover:!text-white"
+        >
+          <span className="flex items-center gap-1 text-xs">
+            <UsersIcon />
+            {state.participants.length + 1}
+          </span>
+        </IconButton>
         {canRender && (
           <IconButton
             label="Call layout"
@@ -647,6 +747,15 @@ export function CallPage({
         </div>
       )}
 
+      {peopleAnchor && (
+        <ParticipantsMenu
+          anchor={peopleAnchor}
+          state={state}
+          selfName={selfName}
+          selfUserId={selfUserId}
+          onClose={() => setPeopleAnchor(null)}
+        />
+      )}
       {layoutAnchor && (
         <LayoutMenu
           anchor={layoutAnchor}
