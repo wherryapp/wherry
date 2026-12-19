@@ -81,7 +81,7 @@ import {
   qualityFromWord,
   ROOM_PROBE_EVERY_MS,
   ROOM_PROBE_FIRST_MS,
-  screenAudioMode,
+  screenShareAudioAsk,
   screenCeilingFor,
   screenEncodingFor,
   tileRect,
@@ -802,11 +802,12 @@ export class NativeTransport implements VoiceTransport {
           // "a display captured with no consent interface" unreachable
           // rather than merely unused.
           source: choice?.sourceId ?? null,
-          audio: choice?.audio === true,
-          // The mode is decided here and never in Rust: which loopback a
-          // share uses follows what was picked, and the shell receives it
-          // already chosen (transport-rules.ts's screenAudioMode).
-          audioMode: choice ? screenAudioMode(choice.sourceId) : null,
+          // Whether to ask for the sound, and the mode, are decided here and
+          // never in Rust: the checkbox where our picker drew one, the
+          // shell's own word where the OS sheet chose (macOS, stage M), and
+          // the loopback following what was picked (transport-rules.ts's
+          // screenShareAudioAsk).
+          ...screenShareAudioAsk(choice, nativeMediaProbe()?.screenAudio === true),
           seq: ++this.#seq,
         },
       });

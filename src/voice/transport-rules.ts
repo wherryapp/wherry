@@ -827,6 +827,32 @@ export function screenAudioNote(sourceId: string): string {
 }
 
 /**
+ * Whether a native share asks the shell for its sound, and in which mode.
+ *
+ * With our own picker (Windows) the person's checkbox answers, and the mode
+ * follows what they picked (`screenAudioMode`). With the OS's own sheet
+ * (macOS: no choice reaches the page) there is no checkbox to read — the
+ * sheet is the OS's and has none — so the sound is asked for **whenever the
+ * shell says it can carry it** (the probe's `screenAudio`), which is our
+ * picker's default too (the checkbox starts ticked, decision 3 of
+ * screen-audio-handoff.md §9). The mode is then `exclude-self`, the safe
+ * word: the macOS shell lets the sheet's filter decide what is heard and
+ * leaves our own process out on every share (`excludesCurrentProcessAudio`,
+ * row S-17), so the word is not acted on there, and absent it would mean the
+ * same. A shell that does not say it can — older, or a Mac before 14 — is
+ * never asked, so it never answers with a failed start.
+ */
+export function screenShareAudioAsk(
+  choice: { sourceId: string; audio: boolean } | null | undefined,
+  shellScreenAudio: boolean,
+): { audio: boolean; audioMode: ScreenAudioMode | null } {
+  if (choice) return { audio: choice.audio === true, audioMode: screenAudioMode(choice.sourceId) };
+  return shellScreenAudio
+    ? { audio: true, audioMode: "exclude-self" }
+    : { audio: false, audioMode: null };
+}
+
+/**
  * How a per-person volume is keyed, now that a person can be two sources
  * of sound: their voice, and the audio of whatever they are sharing.
  *

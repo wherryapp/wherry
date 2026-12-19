@@ -49,6 +49,12 @@ export type NativeMediaProbe = {
    *  exists to tell from a phone, and one an installed shell can still
    *  give. */
   videoRender?: boolean;
+  /** The shell can carry a screen share's own sound: Windows since W2
+   *  (2026-09-09), macOS 14 and later since stage M (2026-12-19, its own
+   *  ScreenCaptureKit stream). Absent from an older shell, which reads as
+   *  false — and the page then never asks for sound it cannot carry
+   *  (transport-rules.ts's `screenShareAudioAsk`). */
+  screenAudio?: boolean;
 };
 
 let probe: NativeMediaProbe | null = null;

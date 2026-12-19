@@ -119,7 +119,15 @@ pub mod render;
 // whose browser engine cannot do this at all.
 #[cfg(target_os = "windows")]
 pub mod screen_audio;
-#[cfg(all(desktop, not(target_os = "windows")))]
+// macOS since stage M (2026-12-19): our own ScreenCaptureKit stream carries
+// the picture and its sound (`screen_sck.rs`), and `screen_audio_mac.rs` is
+// the same `ScreenAudio` shape over that stream's tap.
+#[cfg(target_os = "macos")]
+pub mod screen_sck;
+#[cfg(target_os = "macos")]
+#[path = "screen_audio_mac.rs"]
+pub mod screen_audio;
+#[cfg(all(desktop, not(any(target_os = "windows", target_os = "macos"))))]
 #[path = "screen_audio_stub.rs"]
 pub mod screen_audio;
 #[cfg(desktop)]
@@ -1345,6 +1353,24 @@ pub struct Probe {
   screen_capture: bool,
   /// The shell can draw received tiles natively (macOS; Windows after W3).
   video_render: bool,
+  /// The shell can carry a screen share's own sound (`screen_audio`):
+  /// Windows since W2, through our picker's checkbox; macOS 14 and later
+  /// since stage M (2026-12-19), through the OS sheet, which has no checkbox
+  /// -- so the page decides whether to ask (transport-rules.ts's
+  /// `screenShareAudioAsk`). Absent from an older shell, which reads false,
+  /// and a page then never asks a macOS shell for sound it cannot carry.
+  screen_audio: bool,
+}
+
+/// Whether a share's sound can be carried: Windows' process loopback, or
+/// macOS's own ScreenCaptureKit stream where the OS sheet exists (14+).
+fn screen_audio_capable() -> bool {
+  #[cfg(target_os = "windows")]
+  return true;
+  #[cfg(target_os = "macos")]
+  return screen_sck::available();
+  #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+  return false;
 }
 
 #[tauri::command]
@@ -1361,6 +1387,7 @@ pub fn voice_probe(app: AppHandle) -> VoiceResult<Probe> {
     // chose (video.rs), which is what makes offering it safe.
     screen_capture: cfg!(any(target_os = "macos", target_os = "windows")),
     video_render: cfg!(any(target_os = "macos", target_os = "windows")),
+    screen_audio: screen_audio_capable(),
     recording_devices: audio.recording_devices().count(),
     playout_devices: audio.playout_devices().count(),
     aec: format!("{:?}", audio.active_aec_type()),
@@ -1373,10 +1400,11 @@ pub fn voice_probe(app: AppHandle) -> VoiceResult<Probe> {
   // from the `cfg!`s again, so the line cannot come to disagree with the
   // answer the page was actually given.
   log::info!(
-    "voice: probe video={} screenCapture={} videoRender={} ({} input(s), {} output(s))",
+    "voice: probe video={} screenCapture={} videoRender={} screenAudio={} ({} input(s), {} output(s))",
     probe.video,
     probe.screen_capture,
     probe.video_render,
+    probe.screen_audio,
     probe.recording_devices,
     probe.playout_devices
   );

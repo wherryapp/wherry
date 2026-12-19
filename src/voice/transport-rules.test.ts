@@ -25,6 +25,7 @@ import {
   screenAudioCapture,
   screenAudioMode,
   screenAudioNote,
+  screenShareAudioAsk,
   screenAudioPublish,
   SCREEN_AUDIO_BITRATE,
   DEFAULT_SCREEN_QUALITY,
@@ -877,5 +878,36 @@ describe("tileReportKey", () => {
   });
   it("is stable for an identical report", () => {
     assert.equal(tileReportKey(measured, true, 2), tileReportKey(measured, true, 2));
+  });
+});
+
+describe("screenShareAudioAsk", () => {
+  it("reads our own picker's checkbox and follows what was picked", () => {
+    assert.deepEqual(screenShareAudioAsk({ sourceId: "window:42", audio: true }, true), {
+      audio: true,
+      audioMode: "include-target",
+    });
+    assert.deepEqual(screenShareAudioAsk({ sourceId: "screen:0", audio: false }, true), {
+      audio: false,
+      audioMode: "exclude-self",
+    });
+  });
+
+  it("the checkbox wins even where the shell does not say", () => {
+    // A Windows shell older than the probe field still has its picker.
+    assert.deepEqual(screenShareAudioAsk({ sourceId: "screen:1", audio: true }, false), {
+      audio: true,
+      audioMode: "exclude-self",
+    });
+  });
+
+  it("asks for the sound under the OS sheet only when the shell says it can carry it", () => {
+    assert.deepEqual(screenShareAudioAsk(null, true), { audio: true, audioMode: "exclude-self" });
+    assert.deepEqual(screenShareAudioAsk(undefined, true), {
+      audio: true,
+      audioMode: "exclude-self",
+    });
+    // An older macOS shell, or a Mac before 14: never asked.
+    assert.deepEqual(screenShareAudioAsk(null, false), { audio: false, audioMode: null });
   });
 });

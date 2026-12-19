@@ -154,6 +154,12 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSValue"] }
 # route, and the one completion block it needs -- the camera permission
 # prompt's -- is what block2 is for. Already in the graph through objc2.
 block2 = "0.6"
+# A screen share's sound on macOS (voice/screen_sck.rs, stage M) is pushed
+# into `NativeAudioSource::capture_frame` from ScreenCaptureKit's audio
+# queue, as Windows' loopback thread pushes from its own (the Windows table
+# below says why this crate): async in signature, synchronous on the fast
+# path. Already in the graph through futures.
+futures-executor = "0.3"
 
 # Screen-share audio on Windows (voice/screen_audio.rs; docs/prompts/
 # screen-audio-handoff.md §4). WASAPI *process* loopback: the one capture

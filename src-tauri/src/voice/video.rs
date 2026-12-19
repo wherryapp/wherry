@@ -698,7 +698,8 @@ pub async fn voice_set_screen(app: AppHandle, args: ScreenArgs) -> VoiceResult<(
   let (screen, captured) = {
     let slot = slot.clone();
     tauri::async_runtime::spawn_blocking(move || {
-      let screen = capture::Screen::start(args.max_fps.max(1), max_height, picked, slot, first_tx)?;
+      let screen =
+        capture::Screen::start(args.max_fps.max(1), max_height, picked, args.audio, slot, first_tx)?;
       // Our own picker has already been dismissed by the time this is
       // called, so on Windows the wait is only ever the capturer's first
       // frame; on macOS it is the person in front of the OS sheet.

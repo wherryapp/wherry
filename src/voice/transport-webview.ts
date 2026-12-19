@@ -503,8 +503,8 @@ export class WebviewTransport implements VoiceTransport {
         // what made that harmless -- the flag has been ON globally in
         // production since some unrecorded date, so it was never the
         // reason. What actually closes this is capturing in the shell,
-        // which Windows has (voice/screen_audio.rs) and macOS does not yet
-        // (stage M, docs/prompts/screen-audio-handoff.md §6).
+        // which Windows has (voice/screen_audio.rs) and macOS 14+ has since
+        // stage M (voice/screen_sck.rs, 2026-12-19; row S-17 unmeasured).
         audio: screenAudioCapture(),
         // "detail" is what tells the encoder this is text and not motion;
         // it is the difference between a readable shared window and a
