@@ -1010,6 +1010,9 @@ export type AccountSettings = {
    *  a server predating migration 0026 answers without it. */
   avatarKey?: string | null;
   readReceiptsEnabled: boolean;
+  /** Who can start a conversation with this account (migration 0039).
+   *  Optional: a server predating it answers without it. */
+  dmPolicy?: DmPolicy;
   email: string | null;
   emailVerified: boolean;
   /** The manual status as it stands now (a lapsed timed one reads online).
@@ -1337,6 +1340,17 @@ export function revokeDevice(deviceId: string): Promise<void> {
   return request<void>(`${API}/account/devices/${deviceId}/revoke`, {
     method: "POST",
     body: {},
+  });
+}
+
+/** "shares a hub with you" is a likely later value; the server's CHECK and
+ *  schema list what it accepts today. */
+export type DmPolicy = "everyone" | "friends";
+
+export function setDmPolicy(policy: DmPolicy): Promise<void> {
+  return request<void>(`${API}/account/dm-policy`, {
+    method: "POST",
+    body: { policy },
   });
 }
 

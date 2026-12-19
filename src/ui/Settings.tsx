@@ -26,6 +26,8 @@ import {
   revokeDevice,
   setEmail,
   setReadReceipts,
+  setDmPolicy,
+  type DmPolicy,
   uploadAvatar,
   type AccountDevice,
   type AttachmentUsage,
@@ -79,6 +81,7 @@ import {
   Note,
   Panel,
   PanelSection,
+  Select,
   useConfirm,
 } from "./kit";
 
@@ -216,6 +219,7 @@ export function Settings({
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarUrl = useAvatarUrl(session.user.id, avatarKey);
   const [receipts, setReceipts] = useState<boolean | null>(null);
+  const [dmPolicy, setDmPolicyState] = useState<DmPolicy | null>(null);
   const [emailAddress, setEmailAddress] = useState("");
   const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
   const [savedEmail, setSavedEmail] = useState<string | null>(null);
@@ -277,6 +281,7 @@ export function Settings({
         setHue(settings.avatarHue ?? null);
         setAvatarKey(settings.avatarKey ?? null);
         setReceipts(settings.readReceiptsEnabled);
+        setDmPolicyState(settings.dmPolicy ?? null);
         setEmailAddress(settings.email ?? "");
         setSavedEmail(settings.email);
         setEmailVerified(settings.emailVerified);
@@ -430,6 +435,19 @@ export function Settings({
     } catch (caught) {
       setHue(previous);
       report(caught, "Could not save that colour.");
+    }
+  }
+
+  async function changeDmPolicy(next: DmPolicy) {
+    const previous = dmPolicy;
+    setError(null);
+    setDmPolicyState(next);
+    try {
+      await setDmPolicy(next);
+      setNote(null);
+    } catch (caught) {
+      setDmPolicyState(previous);
+      report(caught, "Could not change that setting.");
     }
   }
 
@@ -676,6 +694,25 @@ export function Settings({
         <PasswordSection onDone={setNote} onError={setError} />
 
         <RecoveryCodeSection onIssued={setIssuedCode} />
+
+        {dmPolicy !== null && (
+          <PanelSection
+            title="Who can message you"
+            description="Who can start a new conversation with you or add you to a group. Conversations you are already in are not affected."
+          >
+            <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-200">
+              <Select
+                value={dmPolicy}
+                onChange={(e) => void changeDmPolicy(e.target.value as DmPolicy)}
+                className="py-1 text-sm"
+                aria-label="Who can message you"
+              >
+                <option value="everyone">Everyone</option>
+                <option value="friends">Friends only</option>
+              </Select>
+            </label>
+          </PanelSection>
+        )}
 
         <PanelSection
           title="Read receipts"

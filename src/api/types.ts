@@ -673,6 +673,7 @@ export type ApiErrorCode =
   | "UNKNOWN_USER"
   | "NOT_A_MEMBER"
   | "NOT_A_GROUP"
+  | "NOT_ACCEPTING"
   | "NO_RECIPIENTS"
   | "EMAIL_NOT_VERIFIED"
   | "NO_EMAIL"
