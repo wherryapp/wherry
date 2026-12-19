@@ -274,9 +274,16 @@ pub struct Screen {
   stop: Arc<AtomicBool>,
   frames: Arc<AtomicU64>,
   /// Set by the capture thread when the shared window no longer exists, and
-  /// the capture has stopped itself. Windows only: elsewhere nothing sets it.
+  /// the capture has stopped itself (Windows), or when the OS ended our own
+  /// stream (macOS 14+: Stop in the menu bar's sharing item, the grant gone).
+  /// libwebrtc's capturer on an older Mac never sets it.
   gone: Arc<AtomicBool>,
   join: Option<JoinHandle<()>>,
+  /// macOS 14 and later: our own ScreenCaptureKit stream behind the OS
+  /// sheet, carrying the picture and, when asked, its sound (stage M;
+  /// `screen_sck.rs`). `None` on libwebrtc's capturer, which `join` runs.
+  #[cfg(target_os = "macos")]
+  sck: Option<super::screen_sck::Stream>,
 }
 
 /// Where the screen's frames go once the publication exists; `None` until
@@ -290,16 +297,39 @@ impl Screen {
   /// `fit_height` to it to size the publication. `picked` is `None` where
   /// the OS's own sheet is the interface (macOS), and `Some` where the page
   /// drew the list itself (Windows).
+  ///
+  /// `audio` says the share's sound was asked for. Only macOS's own stream
+  /// reads it, because there the sound is part of the stream's configuration
+  /// and must be known when the stream is made; Windows opens its sound
+  /// separately (`screen_audio.rs`) and libwebrtc's capturer has none.
   pub fn start(
     fps: u32,
     max_height: u32,
     picked: Option<PickedSource>,
+    audio: bool,
     slot: SourceSlot,
     first: std::sync::mpsc::Sender<(u32, u32)>,
   ) -> Result<Screen, VoiceError> {
     let stop = Arc::new(AtomicBool::new(false));
     let frames = Arc::new(AtomicU64::new(0));
     let gone = Arc::new(AtomicBool::new(false));
+    // The OS sheet, on our own stream, wherever this Mac has it (14+). Below
+    // that, libwebrtc's capturer as before, without sound.
+    #[cfg(target_os = "macos")]
+    if picked.is_none() && super::screen_sck::available() {
+      let sck = super::screen_sck::Stream::start(
+        fps,
+        max_height,
+        audio,
+        slot,
+        frames.clone(),
+        gone.clone(),
+        first,
+      )?;
+      return Ok(Screen { stop, frames, gone, join: None, sck: Some(sck) });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = audio;
     // `(code, message)` rather than a message alone: "this platform has no
     // capturer" and "the window you picked has closed" are different things
     // to say to somebody, and the second is the one our own picker made
@@ -431,7 +461,14 @@ impl Screen {
         .expect("spawn screen thread")
     };
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-      Ok(Ok(())) => Ok(Screen { stop, frames, gone, join: Some(join) }),
+      Ok(Ok(())) => Ok(Screen {
+        stop,
+        frames,
+        gone,
+        join: Some(join),
+        #[cfg(target_os = "macos")]
+        sck: None,
+      }),
       Ok(Err((code, message))) => Err(VoiceError::new(code, message)),
       Err(_) => {
         // A thread that becomes ready after this would otherwise capture for
@@ -450,6 +487,10 @@ impl Screen {
 
   pub fn stop(mut self) {
     self.stop.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    if let Some(sck) = self.sck.take() {
+      sck.stop();
+    }
     if let Some(join) = self.join.take() {
       let _ = join.join();
     }
