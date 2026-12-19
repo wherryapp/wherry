@@ -14,18 +14,36 @@
 // Android's back gesture and Escape close it and put the app back exactly
 // where it was (ui/back.ts).
 //
-// A shared screen auto-pins on arrival, once. Deliberately once: it is the
+// A shared screen auto-stages on arrival, once. Deliberately once: it is the
 // right guess the moment somebody starts sharing, and a wrong one to keep
 // re-applying over a person who then pinned a face.
+//
+// **The layout is decided in layout.ts** (docs/prompts/call-layout-plan.md):
+// Focus (a stage and a strip, the strip on the right of a wide window and
+// below a tall one) or Grid (equal tiles, as large as the window allows),
+// with your own tiles last or collapsed to a chip. Nothing overlaps, because
+// on the desktop apps every tile is a native window above this page.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBackLayer, useOverlayDepth } from "../back";
-import { useIsDesktop } from "../viewport";
-import { Button, IconButton, LockIcon, XIcon } from "../kit";
+import { Button, IconButton, LayoutIcon, LockIcon, Popover, XIcon } from "../kit";
 import { CallControls } from "./CallControls";
 import { voice, type VoiceState } from "../../voice/session";
 import { tilesDrawAbovePage } from "../../voice/rules";
+import { useVoicePrefs } from "../../voice/hooks";
+import { saveVoicePrefs } from "../../voice/prefs";
 import { VideoTile } from "./VideoTile";
+import { Segmented } from "./ScreenQuality";
+import { openPictureInPicture } from "./pip";
+import {
+  arrange,
+  bestGrid,
+  collapsedLabel,
+  type CallLayoutMode,
+  type CallLayoutPrefs,
+  type SelfView,
+  type StripSide,
+} from "./layout";
 
 /** One thing to draw: a person's camera, a person's screen, or our own. */
 type Tile = {
@@ -43,8 +61,9 @@ type Tile = {
 
 function tilesOf(state: VoiceState, selfName: string, selfUserId: string): Tile[] {
   const tiles: Tile[] = [];
+  const own: Tile[] = [];
   if (state.camera.on) {
-    tiles.push({
+    own.push({
       key: "self/camera",
       identity: "self",
       userId: selfUserId,
@@ -58,7 +77,7 @@ function tilesOf(state: VoiceState, selfName: string, selfUserId: string): Tile[
     });
   }
   if (state.screen.on) {
-    tiles.push({
+    own.push({
       key: "self/screen",
       identity: "self",
       userId: selfUserId,
@@ -93,33 +112,95 @@ function tilesOf(state: VoiceState, selfName: string, selfUserId: string): Tile[
       });
     }
   }
-  return tiles;
+  // Your own last: the strip's default order (layout.ts's `orderTiles`).
+  return [...tiles, ...own];
 }
 
 function withoutKey({ key: _key, ...rest }: Tile): Omit<Tile, "key"> {
   return rest;
 }
 
+/** The size of an element's content box, followed as it changes. */
+function useContentSize(): [
+  (node: HTMLDivElement | null) => void,
+  { width: number; height: number },
+] {
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    if (!node) return;
+    const read = (): void => {
+      const style = getComputedStyle(node);
+      const width =
+        node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const height =
+        node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      setSize((last) =>
+        last.width === width && last.height === height ? last : { width, height },
+      );
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return [setNode, size];
+}
+
+/** The gap between tiles, in px: Tailwind's `gap-2`. */
+const GAP = 8;
+/** The strip is never thinner than this, whatever the fraction says. */
+const STRIP_MIN_PX = 96;
+
 /**
- * Whose tile is enlarged: the pin, else the only screen, else — when there
- * is only one thing to look at — that one thing.
- *
- * The last clause is not a special case so much as the absence of a
- * choice: a single tile dropped into the grid took half the width of a
- * page that had nothing else on it, which reads as a layout fault rather
- * than a decision. Two or more go back to the grid, where the sizes carry
- * meaning again.
+ * The layout menu: Focus or Grid, the strip's side, and your own tiles.
+ * Each change is saved at once and applies at once.
  */
-function featureOf(tiles: readonly Tile[], pinned: string | null): Tile | null {
-  if (pinned) {
-    const screen = tiles.find((tile) => tile.identity === pinned && tile.source === "screen");
-    if (screen) return screen;
-    const camera = tiles.find((tile) => tile.identity === pinned);
-    if (camera) return camera;
-  }
-  const screen = tiles.find((tile) => tile.source === "screen");
-  if (screen) return screen;
-  return tiles.length === 1 ? (tiles[0] ?? null) : null;
+function LayoutMenu({
+  anchor,
+  layout,
+  onClose,
+}: {
+  anchor: HTMLElement | null;
+  layout: CallLayoutPrefs;
+  onClose: () => void;
+}) {
+  const save = (patch: Partial<CallLayoutPrefs>): void => {
+    saveVoicePrefs({ callLayout: { ...layout, ...patch } });
+  };
+  return (
+    <Popover anchor={anchor} onClose={onClose} label="Call layout">
+      <div className="w-64 py-1">
+        <Segmented<CallLayoutMode>
+          label="Layout"
+          options={["focus", "grid"]}
+          value={layout.mode}
+          format={(mode) => (mode === "focus" ? "Focus" : "Grid")}
+          onChange={(mode) => save({ mode })}
+        />
+        {layout.mode === "focus" && (
+          <Segmented<StripSide>
+            label="Strip"
+            options={["auto", "right", "bottom"]}
+            value={layout.stripSide}
+            format={(side) => (side === "auto" ? "Auto" : side === "right" ? "Right" : "Bottom")}
+            onChange={(stripSide) => save({ stripSide })}
+          />
+        )}
+        <Segmented<SelfView>
+          label="Your own video"
+          options={["tile", "chip"]}
+          value={layout.selfView}
+          format={(view) => (view === "tile" ? "Show" : "Collapse")}
+          onChange={(selfView) => save({ selfView })}
+        />
+        <p className="px-2 pt-1 text-xs text-neutral-500 dark:text-neutral-400">
+          Saved on this device. Collapsing only changes what you see here.
+        </p>
+      </div>
+    </Popover>
+  );
 }
 
 export function CallPage({
@@ -137,8 +218,10 @@ export function CallPage({
   selfUserId: string;
   onClose: () => void;
 }) {
-  const isDesktop = useIsDesktop();
   const layer = useBackLayer(true, onClose);
+  const layout = useVoicePrefs().callLayout;
+  const [layoutAnchor, setLayoutAnchor] = useState<HTMLElement | null>(null);
+  const [setBox, box] = useContentSize();
 
   // A native video tile sits above everything the page draws (path (b),
   // src-tauri/src/voice/render.rs), so the page says when something is
@@ -171,19 +254,24 @@ export function CallPage({
   // buttons ask, not this branch.
   const canRender = state.capabilities.renderVideo;
   const tiles = canRender ? tilesOf(state, selfName, selfUserId) : [];
-  const featured = featureOf(tiles, state.pinned);
-  const rest = featured ? tiles.filter((tile) => tile.key !== featured.key) : tiles;
-  // `key` is React's, not a prop: spreading a Tile whole would set it twice.
-  const featuredProps = featured ? withoutKey(featured) : null;
+  const { stage, rest, collapsed, side } = arrange({
+    tiles,
+    prefs: layout,
+    staged: state.staged,
+    // The strip's own order is stage 3's (drag to reorder); until then it is
+    // arrival order with your own last.
+    order: [],
+    box,
+  });
   // Where the shell draws the picture over this page, every tile's chrome
   // moves out from under it: a click there never reaches the page and no
   // hover is ever seen (row D-45). Decided once, here, and passed down --
   // no component asks which transport it got.
   const above = tilesDrawAbovePage(state);
 
-  // Auto-pin the first screen that arrives, once per screen. A ref rather
-  // than state: this must not re-run when the pin changes, or unpinning a
-  // screen would immediately re-pin it.
+  // Auto-stage the first screen that arrives, once per screen. A ref rather
+  // than state: this must not re-run when the stage changes, or unpinning a
+  // screen would immediately re-stage it.
   const autoPinned = useRef<string | null>(null);
   useEffect(() => {
     const screen = state.participants.find((participant) => participant.screen);
@@ -193,8 +281,35 @@ export function CallPage({
     }
     if (autoPinned.current === screen.identity) return;
     autoPinned.current = screen.identity;
-    voice.pin(screen.identity);
+    voice.stage(`${screen.identity}/screen`);
   }, [state.participants]);
+
+  const pip = state.capabilities.pictureInPicture;
+  // One tile's props, wherever the layout puts it. `key` is React's, not a
+  // prop: spreading a Tile whole would set it twice.
+  const tileProps = (tile: Tile) => ({
+    ...withoutKey(tile),
+    above,
+    pinned: state.staged === tile.key,
+    onPin: () => voice.stage(state.staged === tile.key ? null : tile.key),
+    onPip:
+      pip && !tile.self
+        ? () =>
+            void openPictureInPicture({
+              identity: tile.identity,
+              source: tile.source,
+              name: tile.name,
+            })
+        : undefined,
+  });
+
+  // The strip's thickness along the stage axis: its width on the right, its
+  // height below.
+  const stripPx = Math.max(
+    STRIP_MIN_PX,
+    Math.round(layout.stripSize * (side === "right" ? box.width : box.height)),
+  );
+  const grid = stage ? null : bestGrid(rest.length, box, GAP);
 
   return (
     <div
@@ -236,6 +351,15 @@ export function CallPage({
             {state.quality === "lost" && " · connection lost"}
           </span>
         </span>
+        {canRender && (
+          <IconButton
+            label="Call layout"
+            onClick={(event) => setLayoutAnchor(layoutAnchor ? null : event.currentTarget)}
+            className="!text-neutral-300 hover:!text-white"
+          >
+            <LayoutIcon />
+          </IconButton>
+        )}
         <IconButton
           label="Close the call page"
           onClick={onClose}
@@ -276,44 +400,74 @@ export function CallPage({
             </>
           )}
         </div>
-      ) : (
-        <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2" data-video-clip="">
-          {featured && featuredProps && (
-            <div className="min-h-0 flex-1">
-              <VideoTile
-                {...featuredProps}
-                large
-                above={above}
-                pinned={state.pinned === featured.identity}
-                onPin={() =>
-                  voice.pin(state.pinned === featured.identity ? null : featured.identity)
-                }
-              />
-            </div>
-          )}
+      ) : null}
 
-          {rest.length > 0 && (
-            <div
-              className={`grid gap-2 ${
-                isDesktop
-                  ? featured
-                    ? "grid-cols-3"
-                    : rest.length <= 2
-                      ? "grid-cols-2"
-                      : "grid-cols-3"
-                  : "grid-cols-2"
-              }`}
-            >
+      {collapsed.length > 0 && (
+        // Your own tiles, collapsed (layout.ts's `selfView: "chip"`): one line
+        // of page, never a video, so it costs no render and covers nothing.
+        <div className="flex items-center gap-2 border-b border-neutral-800 px-3 py-1.5 text-xs text-neutral-300">
+          <span className="min-w-0 flex-1 truncate">
+            {collapsedLabel(collapsed)} · preview collapsed
+          </span>
+          <button
+            type="button"
+            onClick={() => saveVoicePrefs({ callLayout: { ...layout, selfView: "tile" } })}
+            className="shrink-0 rounded px-2 py-0.5 font-medium text-accent-300 hover:bg-white/10"
+          >
+            Show
+          </button>
+        </div>
+      )}
+
+      {tiles.length > 0 && (
+        <div
+          ref={setBox}
+          className={`flex min-h-0 flex-1 gap-2 p-2 ${
+            stage && side === "right" ? "flex-row" : "flex-col"
+          }`}
+          data-video-clip=""
+        >
+          {stage ? (
+            <>
+              <div className="min-h-0 min-w-0 flex-1">
+                <VideoTile {...tileProps(stage)} large />
+              </div>
+              {rest.length > 0 && (
+                <div
+                  // Its own clip: a tile scrolled out of the strip is cut at
+                  // the strip's edge, natively too (transport-native.ts reads
+                  // the nearest `[data-video-clip]`).
+                  data-video-clip=""
+                  className={`flex shrink-0 gap-2 ${
+                    side === "right" ? "flex-col overflow-y-auto" : "flex-row overflow-x-auto"
+                  }`}
+                  style={side === "right" ? { width: stripPx } : { height: stripPx }}
+                >
+                  {rest.map((tile) => (
+                    <VideoTile
+                      key={tile.key}
+                      {...tileProps(tile)}
+                      sizing={
+                        side === "right"
+                          ? "w-full aspect-video shrink-0"
+                          : "h-full aspect-video shrink-0"
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex h-full flex-wrap content-center justify-center gap-2">
+              {rest.length === 0 && (
+                <p className="text-sm text-neutral-400">
+                  Nobody else has a camera or a screen on.
+                </p>
+              )}
               {rest.map((tile) => (
-                <VideoTile
-                  key={tile.key}
-                  {...withoutKey(tile)}
-                  above={above}
-                  pinned={state.pinned === tile.identity}
-                  onPin={() =>
-                    voice.pin(state.pinned === tile.identity ? null : tile.identity)
-                  }
-                />
+                <div key={tile.key} style={{ width: grid?.tileWidth ?? 0 }}>
+                  <VideoTile {...tileProps(tile)} />
+                </div>
               ))}
             </div>
           )}
@@ -325,6 +479,14 @@ export function CallPage({
         is behind this layer: a page you cannot hang up from would be a trap.
       */}
       <CallControls dark />
+
+      {layoutAnchor && (
+        <LayoutMenu
+          anchor={layoutAnchor}
+          layout={layout}
+          onClose={() => setLayoutAnchor(null)}
+        />
+      )}
     </div>
   );
 }

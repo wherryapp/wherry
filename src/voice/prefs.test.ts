@@ -21,3 +21,12 @@ test("a fresh device sends 128 kbps audio and shares at 1440p 30 fps", () => {
   assert.deepEqual(prefs.screenQuality, { maxHeight: 1440, maxFps: 30 });
   assert.equal(prefs.screenQualityChosen, false);
 });
+
+test("a fresh device lays a call out in Focus, strip side chosen by the window, own tiles shown", () => {
+  assert.deepEqual(loadVoicePrefs().callLayout, {
+    mode: "focus",
+    stripSide: "auto",
+    stripSize: 0.22,
+    selfView: "tile",
+  });
+});

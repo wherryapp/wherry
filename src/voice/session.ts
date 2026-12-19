@@ -188,8 +188,12 @@ export type VoiceState = {
    *  foreground republishes, and nothing else does. */
   camera: { on: boolean; paused: boolean };
   screen: { on: boolean };
-  /** The identity whose tile is enlarged, or null for the grid. */
-  pinned: string | null;
+  /** The tile somebody put on the call page's stage, `identity/source`
+   *  (`self/screen` for our own), or null to let the page choose
+   *  (ui/voice/layout.ts's `stageOf`). A tile key rather than a person since
+   *  2026-12-18: somebody sharing a screen and a camera can have either on
+   *  the stage (docs/prompts/call-layout-plan.md, stage 1). */
+  staged: string | null;
   /** This call is running on the webview engine because the person asked
    *  for video this shell's own engine cannot capture or show. Cleared on
    *  teardown; the `nativeMedia` preference is never touched. */
@@ -204,12 +208,13 @@ export type VoiceState = {
 
 /** Who is asking for a video track: a tile on the call page, or the call
  *  bar's thumbnail. See `setTileVisible`. */
-export type TileKind = "full" | "preview";
+export type TileKind = "full" | "preview" | "pip";
 
 const NO_CAPABILITIES: TransportCapabilities = {
   camera: false,
   screen: false,
   renderVideo: false,
+  pictureInPicture: false,
 };
 
 const IDLE: VoiceState = {
@@ -232,7 +237,7 @@ const IDLE: VoiceState = {
   capabilities: NO_CAPABILITIES,
   camera: { on: false, paused: false },
   screen: { on: false },
-  pinned: null,
+  staged: null,
   engineOverride: null,
   nativeEngine: false,
 };
@@ -816,14 +821,22 @@ class VoiceSession {
     this.#applySubscription(identity, source);
   }
 
-  pin(identity: string | null): void {
-    if (this.#state.pinned === identity) return;
-    const previous = this.#state.pinned;
-    this.#set({ pinned: identity });
+  /** Put a tile on the call page's stage (`identity/source`), or null to
+   *  let the page choose. */
+  stage(key: string | null): void {
+    if (this.#state.staged === key) return;
+    const previous = this.#state.staged;
+    this.#set({ staged: key });
     // Only the two tiles whose answer can have changed.
-    for (const who of [previous, identity]) {
-      if (!who) continue;
-      for (const source of ["camera", "screen"] as const) this.#applySubscription(who, source);
+    for (const tile of [previous, key]) {
+      if (!tile) continue;
+      const at = tile.lastIndexOf("/");
+      const source = tile.slice(at + 1);
+      const identity = tile.slice(0, at);
+      // Our own tiles are local previews: there is nothing to subscribe to.
+      if (identity !== "self" && (source === "camera" || source === "screen")) {
+        this.#applySubscription(identity, source);
+      }
     }
   }
 
@@ -1665,8 +1678,15 @@ class VoiceSession {
       visible: asking !== undefined && asking.size > 0,
       // Only a preview is asking: the bar's thumbnail, which is 96 pixels
       // wide and must not pull a screen share's full resolution.
-      preview: asking !== undefined && asking.size > 0 && !asking.has("full"),
-      pinned: this.#state.pinned === identity,
+      preview:
+        asking !== undefined && asking.size > 0 && !asking.has("full") && !asking.has("pip"),
+      // On the stage, or popped out into a picture-in-picture window:
+      // somebody is looking at this one on purpose, at a size worth the top
+      // layer (call-layout-plan.md stage 2; stage 4 replaces this with the
+      // size the tile is drawn at).
+      pinned:
+        this.#state.staged === `${identity}/${source}` ||
+        (asking !== undefined && asking.has("pip")),
       source,
       // Everybody in the room, this device included: the layer cutoff is
       // about how many streams the SFU is fanning out, not how many other

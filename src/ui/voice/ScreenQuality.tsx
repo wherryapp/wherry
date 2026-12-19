@@ -21,7 +21,8 @@ import { Popover } from "../kit";
 
 type ScreenGrant = { maxHeight: number; maxFps: number } | null;
 
-function Segmented<T extends number>({
+/** A row of mutually exclusive options; also the call page's layout menu. */
+export function Segmented<T extends string | number>({
   label,
   options,
   value,

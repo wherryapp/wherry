@@ -13,6 +13,7 @@ import { CallBar } from "./voice/CallBar";
 import { CallButton } from "./voice/CallButton";
 import { IncomingCall } from "./voice/IncomingCall";
 import { CallPage } from "./voice/CallPage";
+import { PipHost } from "./voice/PipHost";
 import { VoiceRoom } from "./voice/VoiceRoom";
 import { ScreenPicker } from "./voice/ScreenPicker";
 import { useVoice, useVoiceSignals } from "../voice/hooks";
@@ -943,6 +944,9 @@ export function Chat({
       {/* The one-time push offer on a phone shell (D4: kept, 2026-09-29).
           Before the call page and the ring, so both paint over it. */}
       <NotificationNudge deviceId={session.device.id} />
+      {/* The picture-in-picture element: here rather than in the call page,
+          so the window outlives the page (ui/voice/PipHost.tsx). */}
+      {features.voice && <PipHost />}
       {features.voice && voiceState.phase === "connected" && callPageOpen && (
         <CallPage
           state={voiceState}

@@ -410,6 +410,44 @@ export function ScreenShareIcon({ className }: IconProps) {
   );
 }
 
+/** Two panes, one large: the call page's layout menu. */
+export function LayoutIcon({ className }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cx("h-5 w-5", className)}
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4" width="15" height="12" rx="1.5" />
+      <path d="M12.5 4v12M12.5 10h5" />
+    </svg>
+  );
+}
+
+/** A small window in the corner of a large one: picture-in-picture. */
+export function PipIcon({ className }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cx("h-5 w-5", className)}
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4" width="15" height="12" rx="1.5" />
+      <rect x="10" y="10" width="5" height="3.5" rx="0.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function PinnedIcon({ className }: IconProps) {
   return (
     <svg

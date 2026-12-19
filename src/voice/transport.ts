@@ -57,6 +57,11 @@ export type TransportCapabilities = {
   screen: boolean;
   /** ... and can put a received video track on an element. */
   renderVideo: boolean;
+  /** ... and can hand that element to the browser's picture-in-picture
+   *  window (`requestPictureInPicture`). The webview engine where the
+   *  browser has it; never the native one, whose pictures are not in the
+   *  page (docs/prompts/call-layout-plan.md, stages 2 and 5). */
+  pictureInPicture: boolean;
 };
 
 /**
@@ -364,7 +369,7 @@ export type TransportStats = {
  * The webview transport ignores it; its `<video>` is in the document and
  * the document's own stacking does the work.
  */
-export type VideoSurface = "page" | "bar";
+export type VideoSurface = "page" | "bar" | "pip";
 
 /** One row in our own screen picker, as the shell enumerated it. */
 export type ScreenSource = {

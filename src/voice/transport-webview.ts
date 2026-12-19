@@ -418,6 +418,10 @@ export class WebviewTransport implements VoiceTransport {
         typeof navigator !== "undefined" &&
         typeof navigator.mediaDevices?.getDisplayMedia === "function",
       renderVideo: true,
+      // Chrome, Edge and desktop Safari; not Firefox, which has its own
+      // toggle and no API, and not (believed) Android's WebView.
+      pictureInPicture:
+        typeof document !== "undefined" && document.pictureInPictureEnabled === true,
     };
   }
 

@@ -731,6 +731,9 @@ export class NativeTransport implements VoiceTransport {
       camera: video,
       screen: video || probe?.screenCapture === true,
       renderVideo: video || probe?.videoRender === true,
+      // The pictures are native windows, not page elements; the desktop
+      // pop-out is call-layout-plan.md stage 5.
+      pictureInPicture: false,
     };
   }
 

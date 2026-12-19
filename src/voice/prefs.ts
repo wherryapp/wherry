@@ -12,6 +12,7 @@ import {
   type JoinMutePreference,
 } from "./rules";
 import { DEFAULT_SCREEN_QUALITY, readScreenQuality, type ScreenQuality } from "./transport-rules";
+import { DEFAULT_CALL_LAYOUT, readCallLayout, type CallLayoutPrefs } from "../ui/voice/layout";
 
 const KEY = "messenger.voice.prefs.v1";
 
@@ -102,6 +103,14 @@ export type VoicePrefs = {
    */
   screenQuality: ScreenQuality;
   screenQualityChosen: boolean;
+  /**
+   * How the call page lays out video on this device: Focus or Grid, which
+   * side the strip goes, its size, and whether your own tiles are drawn or
+   * collapsed to a chip (docs/prompts/call-layout-plan.md, decision L4).
+   * Read field by field (`readCallLayout`), so a newer client's value never
+   * breaks an older one's page.
+   */
+  callLayout: CallLayoutPrefs;
 };
 
 /** The call bar's two answers to "somebody is live". */
@@ -131,6 +140,7 @@ const DEFAULTS: VoicePrefs = {
   videoPreview: "thumbnail",
   screenQuality: DEFAULT_SCREEN_QUALITY,
   screenQualityChosen: false,
+  callLayout: DEFAULT_CALL_LAYOUT,
 };
 
 export function loadVoicePrefs(): VoicePrefs {
@@ -161,6 +171,7 @@ export function loadVoicePrefs(): VoicePrefs {
         (parsed.screenQualityChosen === true ? readScreenQuality(parsed.screenQuality) : null) ??
         DEFAULT_SCREEN_QUALITY,
       screenQualityChosen: parsed.screenQualityChosen === true,
+      callLayout: readCallLayout(parsed.callLayout),
     };
   } catch {
     return { ...DEFAULTS };

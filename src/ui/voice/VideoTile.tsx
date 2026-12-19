@@ -24,7 +24,7 @@ import { useEffect, useRef } from "react";
 import type { VideoSource } from "../../voice/rules";
 import { voice } from "../../voice/session";
 import type { VideoSurface } from "../../voice/transport";
-import { Avatar, MicOffIcon, PinnedIcon } from "../kit";
+import { Avatar, MicOffIcon, PinnedIcon, PipIcon } from "../kit";
 
 export function VideoTile({
   identity,
@@ -40,7 +40,9 @@ export function VideoTile({
   large = false,
   above = false,
   surface = "page",
+  sizing,
   onPin,
+  onPip,
 }: {
   /** The device id, or `"self"` for this device's own preview. */
   identity: string;
@@ -62,7 +64,13 @@ export function VideoTile({
   /** Which chrome this tile is in, for a transport that draws above the
    *  page (voice/transport.ts's `VideoSurface`). */
   surface?: VideoSurface;
+  /** The tile's own size classes, from the layout (ui/voice/layout.ts):
+   *  replaces the default, which is `large`'s fill or a 16:9 box. */
+  sizing?: string;
   onPin?: () => void;
+  /** Open this tile in the browser's picture-in-picture window; absent
+   *  where the transport cannot (`capabilities.pictureInPicture`). */
+  onPip?: () => void;
 }) {
   const element = useRef<HTMLVideoElement | null>(null);
 
@@ -127,7 +135,7 @@ export function VideoTile({
       // effect at all.)
       className={`group relative overflow-hidden rounded-lg bg-neutral-900 ${
         above ? "flex flex-col" : ""
-      } ${large ? "h-full w-full" : "aspect-video"} ${
+      } ${sizing ?? (large ? "h-full w-full" : "aspect-video")} ${
         speaking ? "ring-2 ring-emerald-500" : ""
       }`}
     >
@@ -164,13 +172,24 @@ export function VideoTile({
         <div className="flex shrink-0 items-center gap-1.5 bg-black/60 px-2 py-1 text-xs text-white">
           {caption}
           {paused && <span className="shrink-0 text-neutral-400">paused</span>}
+          <span className="ml-auto" />
+          {onPip && (
+            <button
+              type="button"
+              onClick={onPip}
+              aria-label={`Picture in picture: ${label}`}
+              className="-my-0.5 shrink-0 rounded p-1 text-white transition hover:bg-white/15 focus-visible:bg-white/15"
+            >
+              <PipIcon className="h-4 w-4" />
+            </button>
+          )}
           {onPin && (
             <button
               type="button"
               onClick={onPin}
               aria-pressed={pinned}
               aria-label={pinned ? `Unpin ${label}` : `Pin ${label}`}
-              className="-my-0.5 ml-auto shrink-0 rounded p-1 text-white transition hover:bg-white/15 focus-visible:bg-white/15"
+              className="-my-0.5 shrink-0 rounded p-1 text-white transition hover:bg-white/15 focus-visible:bg-white/15"
             >
               <PinnedIcon className={`h-4 w-4 ${pinned ? "text-accent-300" : ""}`} />
             </button>
@@ -182,16 +201,30 @@ export function VideoTile({
             {caption}
           </span>
 
-          {onPin && (
-            <button
-              type="button"
-              onClick={onPin}
-              aria-pressed={pinned}
-              aria-label={pinned ? `Unpin ${label}` : `Pin ${label}`}
-              className="absolute right-1.5 top-1.5 rounded bg-black/50 p-1 text-white opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-            >
-              <PinnedIcon className={`h-4 w-4 ${pinned ? "text-accent-300" : ""}`} />
-            </button>
+          {(onPin || onPip) && (
+            <span className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
+              {onPip && (
+                <button
+                  type="button"
+                  onClick={onPip}
+                  aria-label={`Picture in picture: ${label}`}
+                  className="rounded bg-black/50 p-1 text-white"
+                >
+                  <PipIcon className="h-4 w-4" />
+                </button>
+              )}
+              {onPin && (
+                <button
+                  type="button"
+                  onClick={onPin}
+                  aria-pressed={pinned}
+                  aria-label={pinned ? `Unpin ${label}` : `Pin ${label}`}
+                  className="rounded bg-black/50 p-1 text-white"
+                >
+                  <PinnedIcon className={`h-4 w-4 ${pinned ? "text-accent-300" : ""}`} />
+                </button>
+              )}
+            </span>
           )}
         </>
       )}
