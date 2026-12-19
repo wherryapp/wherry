@@ -3,6 +3,7 @@
 // (docs/prompts/native-media-plan.md §0, item 4: policy in TypeScript, mechanism
 // in Rust). Nothing here imports a media SDK or the Tauri API.
 
+import type { VideoQualityRequest } from "./rules";
 import type {
   AudioKind,
   RoomEndpoint,
@@ -962,4 +963,34 @@ export function publishErrorMessage(error: unknown, source: "camera" | "screen")
         ? "The camera could not be started."
         : "The screen could not be shared.";
   }
+}
+
+/**
+ * What the webview transport does with `subscriptionFor`'s answer for one
+ * remote video publication.
+ *
+ * **`off` is never an unsubscribe here.** livekit-server never reuses a
+ * media section for a WebKit subscriber (`ClientInfo.SupportsTransceiverReuse`
+ * is `!isWebKit()`), so every subscription in Safari, or any WKWebView, adds
+ * a section to the one PeerConnection that is never given back -- ~4.8 KB of
+ * the resume message each time a tile left and re-entered the screen, until
+ * the SFU refused a resume over 2 MB and the call fully reconnected
+ * (`docs/prompts/resume-size-handoff.md` §8). The track stays subscribed and
+ * `adaptiveStream` (on in this transport's Room) disables it while no visible
+ * element shows it, which stops the SFU forwarding it -- the same saving,
+ * and nothing renegotiates. `setEnabled` is deliberately not used: once
+ * called it overrides `adaptiveStream`'s own pausing (a hidden tab's
+ * included) for good.
+ *
+ * `subscribe` is asked for only when the publication is not wanted already
+ * (`isDesired` false: something unsubscribed it), so a repeat `on` sends
+ * nothing new. The native transport is not this path: its `off` and `on`
+ * keep `paceSubscription`'s reasoning.
+ */
+export function webviewVideoSubscription(
+  quality: VideoQualityRequest,
+  isDesired: boolean,
+): { subscribe: boolean; layer: "high" | "low" | null } {
+  if (quality === "off") return { subscribe: false, layer: null };
+  return { subscribe: !isDesired, layer: quality };
 }

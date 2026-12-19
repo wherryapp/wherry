@@ -514,7 +514,9 @@ export interface VoiceTransport {
   setSurfaceCovered(surface: VideoSurface, covered: boolean): void;
 
   /** Subscribe, unsubscribe, and pick the simulcast layer, in one verb --
-   *  the three are one decision (`rules.ts`'s `subscriptionFor`). */
+   *  the three are one decision (`rules.ts`'s `subscriptionFor`). `off`
+   *  means "stop receiving it"; the webview transport does that without
+   *  unsubscribing (`transport-rules.ts`'s `webviewVideoSubscription`). */
   setVideoSubscription(
     identity: string,
     source: VideoSource,

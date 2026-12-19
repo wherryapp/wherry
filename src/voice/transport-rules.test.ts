@@ -40,6 +40,7 @@ import {
   tileReportKey,
   transportEndFor,
   volumeKey,
+  webviewVideoSubscription,
   userIdFromMetadata,
   videoCodecFor,
   videoOptionsFor,
@@ -909,5 +910,16 @@ describe("screenShareAudioAsk", () => {
     });
     // An older macOS shell, or a Mac before 14: never asked.
     assert.deepEqual(screenShareAudioAsk(null, false), { audio: false, audioMode: null });
+  });
+});
+
+describe("webviewVideoSubscription", () => {
+  it("never unsubscribes: off leaves the track to adaptiveStream", () => {
+    assert.deepEqual(webviewVideoSubscription("off", true), { subscribe: false, layer: null });
+    assert.deepEqual(webviewVideoSubscription("off", false), { subscribe: false, layer: null });
+  });
+  it("subscribes only a publication that is not already wanted", () => {
+    assert.deepEqual(webviewVideoSubscription("low", true), { subscribe: false, layer: "low" });
+    assert.deepEqual(webviewVideoSubscription("high", false), { subscribe: true, layer: "high" });
   });
 });

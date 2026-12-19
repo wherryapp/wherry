@@ -57,6 +57,7 @@ import {
   transportEndFor,
   userIdFromMetadata,
   volumeKey,
+  webviewVideoSubscription,
   type ScreenQuality,
 } from "./transport-rules";
 import type {
@@ -597,13 +598,17 @@ export class WebviewTransport implements VoiceTransport {
       | RemoteTrackPublication
       | undefined;
     if (!publication) return;
-    publication.setSubscribed(quality !== "off");
-    if (quality === "off") return;
+    // `off` leaves the track subscribed for adaptiveStream to pause: an
+    // unsubscribe costs a WebKit client a media section for good
+    // (transport-rules.ts's webviewVideoSubscription says why).
+    const step = webviewVideoSubscription(quality, publication.isDesired);
+    if (step.subscribe) publication.setSubscribed(true);
+    if (step.layer === null) return;
     // MEDIUM is deliberately never asked for: two tiers keep the sender's
     // three encodings meaningful (a request for a layer nobody publishes
     // is silently rounded), and "the pinned one and everything else" is
     // the only distinction the stage actually draws.
-    publication.setVideoQuality(quality === "high" ? VideoQuality.HIGH : VideoQuality.LOW);
+    publication.setVideoQuality(step.layer === "high" ? VideoQuality.HIGH : VideoQuality.LOW);
   }
 
   setParticipantVolume(userId: string, volume: number, kind: AudioKind): void {
