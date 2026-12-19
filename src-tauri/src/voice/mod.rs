@@ -2005,6 +2005,14 @@ pub struct DisconnectResult {
 /// answers `cancelled` and lets go of its claim at once.
 #[tauri::command]
 pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
+  // Call details at hang-up, for the release log (shell_log.rs): read before
+  // the session is taken, bounded so a stuck stats call cannot hold the
+  // hang-up, and logged once the room is closed.
+  #[cfg(desktop)]
+  let health = tokio::time::timeout(std::time::Duration::from_millis(300), voice_stats())
+    .await
+    .ok()
+    .and_then(Result::ok);
   let taken = {
     let mut guard = SESSION.lock().unwrap();
     let taken = guard.take();
@@ -2052,6 +2060,8 @@ pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
   }
   let close_ms = t0.elapsed().as_millis() as u64;
   log::info!("voice: session closed in {close_ms} ms after {} ms", started.elapsed().as_millis());
+  #[cfg(desktop)]
+  log::info!("{}", crate::shell_log::call_summary_line(health.as_ref(), started.elapsed().as_millis()));
   pump.abort();
   drop(keys);
   drop(room);
@@ -2656,6 +2666,9 @@ fn summarize_inbound(stats: &[RtcStats], out: &mut Value) {
       out["bytesReceived"] = json!(s.inbound.bytes_received);
       out["audioEnergy"] = json!(s.inbound.total_audio_energy);
       out["concealedSamples"] = json!(s.inbound.concealed_samples);
+      // The denominator for a concealed share (the release log's hang-up
+      // summary); the page reads only the fields it knows.
+      out["samplesReceived"] = json!(s.inbound.total_samples_received);
     }
   }
 }

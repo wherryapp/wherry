@@ -61,6 +61,7 @@ import { SIGN_OUT_CONFIRM, useConfirmedSignOut } from "./sign-out";
 import { prepareAvatar } from "./media";
 import { HuePicker } from "./HuePicker";
 import { RecoveryCodeScreen } from "./RecoveryCodeScreen";
+import { ShellLogSection } from "./ShellLogSection";
 import {
   TEXT_SCALES,
   TEXT_SCALE_LABELS,
@@ -815,6 +816,8 @@ export function Settings({
         )}
 
         <DiagnosticsSection />
+
+        <ShellLogSection />
 
         {TIP_URL && tipJarEnabled && (
           <PanelSection title="Support the project">

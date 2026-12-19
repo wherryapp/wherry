@@ -37,6 +37,9 @@
 // share's sound are not compiled at all.
 #[cfg(any(desktop, all(mobile, feature = "phone-media")))]
 mod voice;
+// The release log and its two Settings commands (desktop only; shell_log.rs).
+#[cfg(desktop)]
+mod shell_log;
 
 // iOS only until N2: libwebrtc's Android audio needs the JVM and the app
 // context handed to it before the first factory, and `libwebrtc.jar` on the
@@ -263,6 +266,8 @@ pub fn run() {
     voice::video::voice_set_video_covered,
     voice::video::voice_detach_video,
     shell_keep_page_visible,
+    shell_log::diagnostics_export,
+    shell_log::diagnostics_clear,
   ]);
 
   builder
@@ -278,6 +283,13 @@ pub fn run() {
           logger = logger.level_for("libwebrtc", log::LevelFilter::Debug);
         }
         app.handle().plugin(logger.build())?;
+      }
+      // A release build writes the small, redacted release log instead
+      // (shell_log.rs). The phones keep writing none.
+      #[cfg(all(desktop, not(debug_assertions)))]
+      {
+        app.handle().plugin(shell_log::release_plugin())?;
+        shell_log::log_launch(app.handle());
       }
       // The boot-time page probe (voice/mod.rs's `start_page_probe`): debug builds
       // only, desktop only, and the instrument gate 2 of the native media

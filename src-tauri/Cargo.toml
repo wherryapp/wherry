@@ -86,6 +86,10 @@ tauri-plugin-single-instance = "2"
 # Windows installer relaunches the app itself).
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# The release log's redaction (src/shell_log.rs): UUIDs, tokens, addresses and
+# possessive device names taken out of every line before it is written.
+# Already in the graph through tauri and livekit; this makes it direct.
+regex = "1"
 
 # The native media transport (src/voice/mod.rs; docs/prompts/native-media-plan.md
 # §5). Non-optional here; the phones carry it only through the optional
