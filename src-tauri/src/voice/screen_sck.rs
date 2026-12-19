@@ -408,13 +408,34 @@ impl AudioTap {
         data: std::ptr::null_mut(),
       }),
     };
+    // CoreMedia wants the list's size to be exactly the size it needs, not
+    // at least it: a larger one (our eight-buffer list, 136 bytes, for a
+    // two-buffer stereo stream that needs 40) fails with -12737,
+    // kCMSampleBufferError_ArrayTooSmall, on every buffer (measured
+    // 2026-12-19 with the S-17 probe). So ask for the size first.
     let mut needed = 0usize;
+    let sizing = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sample,
+      &mut needed,
+      std::ptr::null_mut(),
+      0,
+      std::ptr::null(),
+      std::ptr::null(),
+      0,
+      std::ptr::null_mut(),
+    );
+    if sizing != 0 || needed == 0 || needed > std::mem::size_of::<AudioBufferListN>() {
+      if !self.warned.swap(true, Ordering::Relaxed) {
+        log::warn!("voice: screen audio buffer list unavailable (status {sizing}, {needed} bytes)");
+      }
+      return;
+    }
     let mut block: *mut c_void = std::ptr::null_mut();
     let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
       sample,
-      &mut needed,
+      std::ptr::null_mut(),
       &mut list,
-      std::mem::size_of::<AudioBufferListN>(),
+      needed,
       std::ptr::null(),
       std::ptr::null(),
       // kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment
