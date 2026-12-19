@@ -49,6 +49,10 @@ export type NativeMediaProbe = {
    *  exists to tell from a phone, and one an installed shell can still
    *  give. */
   videoRender?: boolean;
+  /** The shell can put a received track in a window of its own
+   *  (`voice_popout_open`; call-layout-plan.md stage 5): macOS and Windows
+   *  since 2026-12-19. Absent from an older shell, which reads as false. */
+  popOut?: boolean;
 };
 
 let probe: NativeMediaProbe | null = null;

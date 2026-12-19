@@ -61,6 +61,7 @@ import {
 } from "./transport-rules";
 import type {
   FrameTransformKind,
+  PopOut,
   ScreenChoice,
   ScreenSource,
   TransportCapabilities,
@@ -422,6 +423,9 @@ export class WebviewTransport implements VoiceTransport {
       // toggle and no API, and not (believed) Android's WebView.
       pictureInPicture:
         typeof document !== "undefined" && document.pictureInPictureEnabled === true,
+      // The browser's own window is this engine's picture-in-picture
+      // (ui/voice/pip.ts); nothing here makes windows.
+      popOut: false,
     };
   }
 
@@ -568,6 +572,12 @@ export class WebviewTransport implements VoiceTransport {
       // track attached to an element that is going away.
       this.#videoTrack(identity, source)?.detach(element);
     };
+  }
+
+  async popOut(): Promise<PopOut> {
+    // `capabilities().popOut` is false: the page uses the browser's
+    // picture-in-picture on this engine (ui/voice/pip.ts).
+    throw new Error("this engine has no pop-out window");
   }
 
   setSurfaceCovered(): void {

@@ -45,6 +45,26 @@ impl Tile {
   pub fn set_rect(&self, _clip: PageRect, _frame: PageRect, _visible: bool) {}
   pub fn set_covered(&self, _covered: bool) {}
   pub fn destroy(self) {}
+  pub fn create_popout(_app: &AppHandle, _spec: PopoutSpec, _sink: PopoutSink) -> Result<(Tile, f64), VoiceError> {
+    Err(VoiceError::new("unsupported", "no native video tiles on this platform"))
+  }
+  pub fn set_on_top(&self, _on_top: bool) {}
 }
+
+/// `render.rs`'s pop-out types, so `video.rs` compiles here unchanged.
+pub struct PopoutSpec {
+  pub title: String,
+  pub on_top: bool,
+  pub width: f64,
+  pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PopoutEvent {
+  Resized { height: f64 },
+  Closed,
+}
+
+pub type PopoutSink = Arc<dyn Fn(PopoutEvent) + Send + Sync>;
 
 pub fn remember_app(_app: &AppHandle) {}

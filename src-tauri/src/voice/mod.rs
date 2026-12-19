@@ -1345,6 +1345,11 @@ pub struct Probe {
   screen_capture: bool,
   /// The shell can draw received tiles natively (macOS; Windows after W3).
   video_render: bool,
+  /// The shell can put a received track in a window of its own
+  /// (`voice_popout_open`; call-layout-plan.md stage 5). The page offers
+  /// its picture-in-picture entry on this, so a shell older than the
+  /// command never shows a button that would fail.
+  pop_out: bool,
 }
 
 #[tauri::command]
@@ -1361,6 +1366,7 @@ pub fn voice_probe(app: AppHandle) -> VoiceResult<Probe> {
     // chose (video.rs), which is what makes offering it safe.
     screen_capture: cfg!(any(target_os = "macos", target_os = "windows")),
     video_render: cfg!(any(target_os = "macos", target_os = "windows")),
+    pop_out: cfg!(any(target_os = "macos", target_os = "windows")),
     recording_devices: audio.recording_devices().count(),
     playout_devices: audio.playout_devices().count(),
     aec: format!("{:?}", audio.active_aec_type()),

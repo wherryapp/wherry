@@ -60,7 +60,13 @@ export function PipHost() {
   useEffect(() => {
     if (!target) return;
     const participant = state.participants.find((p) => p.identity === target.identity);
-    const live = state.phase === "connected" && participant !== undefined && participant[target.source];
+    // A camera turned off stays published, muted: nothing more is coming,
+    // so it counts as gone, as a stopped share does.
+    const live =
+      state.phase === "connected" &&
+      participant !== undefined &&
+      participant[target.source] &&
+      !(target.source === "camera" && participant.cameraMuted);
     if (!live) closePictureInPicture();
   }, [target, state.phase, state.participants]);
 

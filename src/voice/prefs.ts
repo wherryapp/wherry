@@ -111,6 +111,12 @@ export type VoicePrefs = {
    * breaks an older one's page.
    */
   callLayout: CallLayoutPrefs;
+  /**
+   * The desktop pop-out window (call-layout-plan.md stage 5) stays above
+   * other applications' windows. On by default, as the browser's own
+   * picture-in-picture window is.
+   */
+  popOutOnTop: boolean;
 };
 
 /** The call bar's two answers to "somebody is live". */
@@ -141,6 +147,7 @@ const DEFAULTS: VoicePrefs = {
   screenQuality: DEFAULT_SCREEN_QUALITY,
   screenQualityChosen: false,
   callLayout: DEFAULT_CALL_LAYOUT,
+  popOutOnTop: true,
 };
 
 export function loadVoicePrefs(): VoicePrefs {
@@ -172,6 +179,7 @@ export function loadVoicePrefs(): VoicePrefs {
         DEFAULT_SCREEN_QUALITY,
       screenQualityChosen: parsed.screenQualityChosen === true,
       callLayout: readCallLayout(parsed.callLayout),
+      popOutOnTop: parsed.popOutOnTop !== false,
     };
   } catch {
     return { ...DEFAULTS };

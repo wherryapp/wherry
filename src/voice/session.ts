@@ -97,6 +97,9 @@ import type {
   VoiceQuality,
   VoiceTransport,
   VideoSurface,
+  PopOut,
+  PopOutEvents,
+  PopOutOptions,
   AudioKind,
 } from "./transport";
 
@@ -217,6 +220,7 @@ const NO_CAPABILITIES: TransportCapabilities = {
   screen: false,
   renderVideo: false,
   pictureInPicture: false,
+  popOut: false,
 };
 
 const IDLE: VoiceState = {
@@ -791,6 +795,23 @@ class VoiceSession {
     surface: VideoSurface = "page",
   ): () => void {
     return this.#transport?.attachVideo(identity, source, element, surface) ?? (() => {});
+  }
+
+  /**
+   * A remote track in a window of its own, where the transport has one
+   * (`capabilities.popOut`; call-layout-plan.md stage 5). Forwarded like
+   * `attachVideo`; the subscription stays the caller's, through
+   * `setTileVisible(..., "pip")` and `setTileSize`. Rejects with no call.
+   */
+  popOut(
+    identity: string,
+    source: VideoSource,
+    options: PopOutOptions,
+    events: PopOutEvents,
+  ): Promise<PopOut> {
+    const transport = this.#transport;
+    if (!transport) return Promise.reject(new Error("no call"));
+    return transport.popOut(identity, source, options, events);
   }
 
   /**

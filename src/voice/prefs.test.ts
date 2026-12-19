@@ -30,3 +30,7 @@ test("a fresh device lays a call out in Focus, strip side chosen by the window, 
     selfView: "tile",
   });
 });
+
+test("a fresh device keeps the desktop pop-out window on top, as the browser's own is", () => {
+  assert.equal(loadVoicePrefs().popOutOnTop, true);
+});
