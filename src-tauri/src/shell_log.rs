@@ -33,8 +33,10 @@
 //   Windows name a Bluetooth or Continuity device after its owner ("Connor's
 //   AirPods"), so a capitalised possessive is replaced and the model kept
 //   ("[name]'s AirPods") -- the model is the half that diagnoses an audio
-//   interface. Tokens, query strings, e-mail addresses, IP addresses, long
-//   key-shaped runs and the home directory go too. Window titles (which can
+//   interface. Tokens, query strings, e-mail addresses, IP and hardware
+//   addresses, long key-shaped runs and the home directory go too. The
+//   residual case: a device the person renamed to carry their name without
+//   a possessive ("Connor Mic") is not recognised. Window titles (which can
 //   carry a conversation's name) are logged only by a debug knob and never
 //   reach a release build.
 // - **No page channel.** The page cannot write here: the plugin's own `log`
@@ -110,6 +112,7 @@ struct Rules {
   email: Regex,
   uuid: Regex,
   sid: Regex,
+  mac: Regex,
   ipv4: Regex,
   ipv6: Regex,
   long_run: Regex,
@@ -132,6 +135,9 @@ fn rules() -> &'static Rules {
     // LiveKit's server ids: participant, track, room, stream. Random per
     // session, but the SFU's own records join them to a device.
     sid: Regex::new(r"\b(PA|TR|RM|SR|EG|IN)_[A-Za-z0-9]{6,}\b").unwrap(),
+    // A Bluetooth device's CoreAudio UID carries its hardware address
+    // ("AC-12-34-56-78-9A:input").
+    mac: Regex::new(r"\b(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}\b").unwrap(),
     ipv4: Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap(),
     // Five or more colon-separated hex groups (or a `::` with three): an
     // address, not a clock time.
@@ -195,6 +201,7 @@ fn redact_with(line: &str, r: &Rules) -> String {
       if looks_secret(&c[0]) { "[redacted]".to_string() } else { c[0].to_string() }
     })
     .into_owned();
+  s = r.mac.replace_all(&s, "[mac]").into_owned();
   s = r.ipv6.replace_all(&s, "[ip]").into_owned();
   s = r.ipv4.replace_all(&s, "[ip]").into_owned();
   s = r.possessive.replace_all(&s, "[name]'s").into_owned();
@@ -321,8 +328,6 @@ pub fn diagnostics_export(app: tauri::AppHandle) -> Result<Exported, String> {
   let now = SystemTime::now();
   let file_name = format!("Wherry-diagnostics-{}.txt", file_stamp(now));
   let dest = dest_dir.join(&file_name);
-  let files = log_files(&log_dir);
-  let mut out = fs::File::create(&dest).map_err(|e| e.to_string())?;
   let header = format!(
     "Wherry diagnostics\nversion {} on {} {}\nexported {}\n\n\
      The desktop app's own log: calls, devices and errors, times in UTC. \
@@ -333,26 +338,31 @@ pub fn diagnostics_export(app: tauri::AppHandle) -> Result<Exported, String> {
     std::env::consts::ARCH,
     utc_stamp(now)
   );
-  out.write_all(header.as_bytes()).map_err(|e| e.to_string())?;
+  let files = write_export(&dest, &log_dir, &header).map_err(|e| e.to_string())?;
+  let revealed = tauri_plugin_opener::reveal_item_in_dir(&dest).is_ok();
+  log::info!("shell: diagnostics exported ({files} file(s), to {folder})");
+  Ok(Exported { file_name, folder, files, revealed })
+}
+
+/// The export file itself: the header, then every log file in `log_dir`,
+/// oldest first, each line redacted again. Answers how many files went in.
+fn write_export(dest: &Path, log_dir: &Path, header: &str) -> std::io::Result<usize> {
+  let files = log_files(log_dir);
+  let mut out = std::io::BufWriter::new(fs::File::create(dest)?);
+  out.write_all(header.as_bytes())?;
   if files.is_empty() {
-    out
-      .write_all(b"\n(no log yet: a release build starts one at launch; a debug build writes its own elsewhere)\n")
-      .map_err(|e| e.to_string())?;
+    out.write_all(b"\n(no log yet: a release build starts one at launch; a debug build writes its own elsewhere)\n")?;
   }
   for path in &files {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&body);
-    writeln!(out, "\n=== {name} ===").map_err(|e| e.to_string())?;
-    for line in text.lines() {
-      writeln!(out, "{}", redact(line)).map_err(|e| e.to_string())?;
+    let body = fs::read(path)?;
+    writeln!(out, "\n=== {name} ===")?;
+    for line in String::from_utf8_lossy(&body).lines() {
+      writeln!(out, "{}", redact(line))?;
     }
   }
-  out.flush().map_err(|e| e.to_string())?;
-  drop(out);
-  let revealed = tauri_plugin_opener::reveal_item_in_dir(&dest).is_ok();
-  log::info!("shell: diagnostics exported ({} file(s), to {folder})", files.len());
-  Ok(Exported { file_name, folder, files: files.len(), revealed })
+  out.flush()?;
+  Ok(files.len())
 }
 
 /// Empties the release log: rotated files deleted, the active one truncated
@@ -362,17 +372,22 @@ pub fn diagnostics_export(app: tauri::AppHandle) -> Result<Exported, String> {
 pub fn diagnostics_clear(app: tauri::AppHandle) -> Result<usize, String> {
   log::logger().flush();
   let log_dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
+  let touched = clear_logs(&log_dir).map_err(|e| e.to_string())?;
+  log::info!("shell: release log cleared ({touched} file(s))");
+  Ok(touched)
+}
+
+fn clear_logs(log_dir: &Path) -> std::io::Result<usize> {
   let active = log_dir.join(format!("{FILE_STEM}.log"));
   let mut touched = 0;
-  for path in log_files(&log_dir) {
+  for path in log_files(log_dir) {
     if path == active {
-      fs::OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(0)).map_err(|e| e.to_string())?;
+      fs::OpenOptions::new().write(true).open(&path)?.set_len(0)?;
     } else {
-      fs::remove_file(&path).map_err(|e| e.to_string())?;
+      fs::remove_file(&path)?;
     }
     touched += 1;
   }
-  log::info!("shell: release log cleared ({touched} file(s))");
   Ok(touched)
 }
 
@@ -434,6 +449,7 @@ mod tests {
       email: shared.email.clone(),
       uuid: shared.uuid.clone(),
       sid: shared.sid.clone(),
+      mac: shared.mac.clone(),
       ipv4: shared.ipv4.clone(),
       ipv6: shared.ipv6.clone(),
       long_run: shared.long_run.clone(),
@@ -475,6 +491,7 @@ mod tests {
   #[test]
   fn addresses_mail_home_and_secrets_go() {
     assert_eq!(r("candidate 192.168.1.20 and 2001:db8:85a3:0:0:8a2e:370:7334"), "candidate [ip] and [ip]");
+    assert_eq!(r("capture requested AC-12-34-56-78-9A:input"), "capture requested [mac]:input");
     assert_eq!(r("mail to a.person+x@example.co.uk failed"), "mail to [email] failed");
     assert_eq!(r("open /Users/someone/Library/Logs/x"), "open ~/Library/Logs/x");
     assert_eq!(r("key q8Zr4vN2xLp9Tg7Wm3Kc5Yb1Hd6Fs0Je2Qa4Uo8Ri9P="), "key [redacted]");
@@ -546,6 +563,27 @@ mod tests {
       names,
       ["wherry-release_2026-12-17_10-00-00.log", "wherry-release_2026-12-18_10-00-00.log", "wherry-release.log"]
     );
+
+    // Export: header, then ours oldest first, each line redacted again.
+    fs::write(dir.join("wherry-release.log"), "a\npeer 0193f2a4-7c1e-7b2a-9d3e-1f2a3b4c5d6e left\n").unwrap();
+    let dest = dir.join("out.txt");
+    assert_eq!(write_export(&dest, &dir, "HEADER\n").unwrap(), 3);
+    let text = fs::read_to_string(&dest).unwrap();
+    assert!(text.starts_with("HEADER\n"), "{text}");
+    let first = text.find("=== wherry-release_2026-12-17").unwrap();
+    let last = text.find("=== wherry-release.log ===").unwrap();
+    assert!(first < last, "{text}");
+    assert!(!text.contains("0193f2a4") && text.contains("peer #"), "{text}");
+
+    // Clear: rotated files gone, the active one empty, others untouched.
+    assert_eq!(clear_logs(&dir).unwrap(), 3);
+    assert_eq!(fs::metadata(dir.join("wherry-release.log")).unwrap().len(), 0);
+    assert!(!dir.join("wherry-release_2026-12-17_10-00-00.log").exists());
+    assert!(dir.join("Wherry.log").exists() && dir.join("other.log").exists());
+    let empty = dir.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_eq!(write_export(&dest, &empty, "H\n").unwrap(), 0);
+    assert!(fs::read_to_string(&dest).unwrap().contains("no log yet"));
     fs::remove_dir_all(&dir).unwrap();
   }
 }
