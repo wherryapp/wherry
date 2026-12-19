@@ -519,8 +519,13 @@ export function cameraCeilingFor(
  */
 export const SCREEN_AUDIENCE_STEP = 12;
 
-/** The height ladder a screen steps down through. */
-const SCREEN_HEIGHTS = [360, 720, 1080] as const;
+/** The height ladder a screen steps down through. 1440 since 2026-12-18
+ *  (docs/prompts/av-quality-plan.md); 2160 is one more entry, deliberately
+ *  not added until the Windows encoder has been read on real hardware. */
+const SCREEN_HEIGHTS = [360, 720, 1080, 1440] as const;
+
+type ScreenHeight = (typeof SCREEN_HEIGHTS)[number];
+type ScreenFps = 15 | 30 | 60;
 
 /**
  * The screen ceiling for a call of this size: the grant, dropped one step
@@ -546,25 +551,130 @@ export function screenOptionsFor(
 }
 
 /**
- * The rung of livekit-client's `ScreenSharePresets` a screen ceiling asks
- * for: the tallest height that fits, at 30 fps when the grant allows more
- * than 15 and 15 otherwise. The frame rate has to be chosen here and not
- * only capped by `maxFramerate`, because the preset's own frame rate is
- * what goes into `getDisplayMedia`'s constraints: a 15 fps preset captured
- * at 15 whatever the encoding allowed, and its bitrate (2.5 Mbps at 1080p)
- * is sized for half the frames. The 30 fps rungs are 2 Mbps at 720p and
- * 5 Mbps at 1080p; the 360p rung has no 30 fps preset and stays at 15.
+ * The rung a screen ceiling asks for: the tallest height that fits, and a
+ * frame rate of 60 where the ceiling allows 60, 30 where it allows more than
+ * 15, and 15 otherwise. The frame rate has to be chosen here and not only
+ * capped by `maxFramerate`, because the rung's frame rate is what goes into
+ * `getDisplayMedia`'s constraints: a 15 fps rung captures at 15 whatever the
+ * encoding allowed, and its bitrate is sized for half the frames. The 360p
+ * rung stays at 15.
  */
 export function screenRungFor(ceiling: { maxHeight: number; maxFps: number }): {
-  height: 360 | 720 | 1080;
-  fps: 15 | 30;
+  height: ScreenHeight;
+  fps: ScreenFps;
 } {
-  let height: 360 | 720 | 1080 = 360;
+  let height: ScreenHeight = 360;
   for (const rung of SCREEN_HEIGHTS) {
     if (rung <= ceiling.maxHeight) height = rung;
   }
-  const fps = ceiling.maxFps > 15 && height !== 360 ? 30 : 15;
+  const fps: ScreenFps =
+    height === 360 ? 15 : ceiling.maxFps >= 60 ? 60 : ceiling.maxFps > 15 ? 30 : 15;
   return { height, fps };
+}
+
+/**
+ * Each rung's bitrate ceiling, in bits per second: **the one table**, which
+ * both engines send (the native shell receives it in `voice_set_screen`'s
+ * `maxBitrate` rather than keeping its own copy). The 720p and 1080p rows at
+ * 15 and 30 fps are livekit-client's `ScreenSharePresets`, the numbers in use
+ * before 2026-12-18 (the webview's 1080p 15 fps rung used the SDK's 2.5 Mbps,
+ * the shell 3; it is 3 on both now). The 60 fps column and the 1440p row are
+ * starting values from docs/prompts/av-quality-plan.md, H.264 on screen
+ * content, to be revised against a reading. A ceiling, not a rate: a still
+ * screen sends far less.
+ */
+const SCREEN_BITRATES: Readonly<Record<ScreenHeight, Readonly<Record<ScreenFps, number>>>> = {
+  360: { 15: 400_000, 30: 400_000, 60: 400_000 },
+  720: { 15: 1_500_000, 30: 2_000_000, 60: 3_500_000 },
+  1080: { 15: 3_000_000, 30: 5_000_000, 60: 8_000_000 },
+  1440: { 15: 5_000_000, 30: 8_000_000, 60: 12_000_000 },
+};
+
+/**
+ * A screen's encoding under a ceiling: its rung's bitrate, and the ceiling's
+ * own frame rate as the cap (a grant of 20 fps asks capture for the 30 fps
+ * rung and encodes at most 20).
+ */
+export function screenEncodingFor(ceiling: { maxHeight: number; maxFps: number }): {
+  maxBitrate: number;
+  maxFramerate: number;
+} {
+  const rung = screenRungFor(ceiling);
+  return {
+    maxBitrate: SCREEN_BITRATES[rung.height][rung.fps],
+    maxFramerate: Math.max(1, Math.min(ceiling.maxFps, rung.fps)),
+  };
+}
+
+/** The heights and frame rates the share picker offers (360p is not one:
+ *  it remains only as where a big call's audience step can land). */
+export const SCREEN_CHOICE_HEIGHTS = [720, 1080, 1440] as const;
+export const SCREEN_CHOICE_FPS = [15, 30, 60] as const;
+
+/** A share's requested size: what the person picked, before the grant. */
+export type ScreenQuality = {
+  maxHeight: (typeof SCREEN_CHOICE_HEIGHTS)[number];
+  maxFps: (typeof SCREEN_CHOICE_FPS)[number];
+};
+
+/** 1440p at 30 fps (av-quality-plan.md, D2 and D3); the grant and the
+ *  display's own size lower it where they must. */
+export const DEFAULT_SCREEN_QUALITY: ScreenQuality = { maxHeight: 1440, maxFps: 30 };
+
+/** A stored choice is untrusted input: anything not on the menu is null. */
+export function readScreenQuality(value: unknown): ScreenQuality | null {
+  if (value === null || typeof value !== "object") return null;
+  const { maxHeight, maxFps } = value as Record<string, unknown>;
+  const height = SCREEN_CHOICE_HEIGHTS.find((option) => option === maxHeight);
+  const fps = SCREEN_CHOICE_FPS.find((option) => option === maxFps);
+  return height !== undefined && fps !== undefined ? { maxHeight: height, maxFps: fps } : null;
+}
+
+/**
+ * What a share publishes at: the person's choice, never above what
+ * `screenOptionsFor` allows for this grant and audience. Null where the
+ * grant carries no screen. No choice (an older caller) is the grant itself.
+ */
+export function screenCeilingFor(
+  granted: { maxHeight: number; maxFps: number } | null,
+  audience: number,
+  choice: ScreenQuality | null,
+): { maxHeight: number; maxFps: number } | null {
+  const allowed = screenOptionsFor(granted, audience);
+  if (!allowed || !choice) return allowed;
+  return {
+    maxHeight: Math.min(allowed.maxHeight, choice.maxHeight),
+    maxFps: Math.min(allowed.maxFps, choice.maxFps),
+  };
+}
+
+/**
+ * The picker's options under a grant: each height and frame rate the grant
+ * reaches, and the remembered choice brought inside them (the tallest and
+ * fastest allowed that does not exceed it). A list can be empty -- a hub
+ * capped below 720p offers no height -- and the picker draws a row only
+ * where there are two options to choose between. With no screen grant there
+ * is nothing to offer.
+ */
+export function screenChoicesFor(
+  granted: { maxHeight: number; maxFps: number } | null,
+  choice: ScreenQuality,
+): { heights: ScreenQuality["maxHeight"][]; fps: ScreenQuality["maxFps"][]; selected: ScreenQuality } | null {
+  if (!granted) return null;
+  const heights = SCREEN_CHOICE_HEIGHTS.filter((height) => height <= granted.maxHeight);
+  const fps = SCREEN_CHOICE_FPS.filter((rate) => rate <= granted.maxFps);
+  const lowestHeight = SCREEN_CHOICE_HEIGHTS[0];
+  const lowestFps = SCREEN_CHOICE_FPS[0];
+  const fitHeight = [...heights].reverse().find((height) => height <= choice.maxHeight);
+  const fitFps = [...fps].reverse().find((rate) => rate <= choice.maxFps);
+  return {
+    heights,
+    fps,
+    selected: {
+      maxHeight: fitHeight ?? heights[0] ?? lowestHeight,
+      maxFps: fitFps ?? fps[0] ?? lowestFps,
+    },
+  };
 }
 
 /**

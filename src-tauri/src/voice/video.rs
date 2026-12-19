@@ -253,10 +253,13 @@ fn camera_bitrate(height: u32) -> u64 {
   }
 }
 
-/// livekit-client's `ScreenSharePresets` by height and frame rate, as the
-/// webview asks for them (transport-rules.ts's `screenRungFor`): above
-/// 15 fps a share carries twice the frames and is given the 30 fps rung's
-/// bitrate rather than having the 15 fps one spread over them.
+/// **A fallback only.** The bitrate is the page's decision: since
+/// 2026-12-18 `voice_set_screen` carries `maxBitrate` from the one table in
+/// transport-rules.ts (`screenEncodingFor`), and this runs only for a page
+/// that sends none (one built before that). Its numbers are the table as it
+/// was then: livekit-client's `ScreenSharePresets` up to 1080p, 30 fps given
+/// the 30 fps rung's bitrate rather than the 15 fps one spread over twice
+/// the frames.
 fn screen_bitrate(height: u32, fps: u32) -> u64 {
   let fast = fps > 15;
   match height {
@@ -619,6 +622,11 @@ pub struct ScreenArgs {
   pub enabled: bool,
   pub max_height: u32,
   pub max_fps: u32,
+  /// The encoder's bitrate ceiling, decided by the page
+  /// (transport-rules.ts's `screenEncodingFor`); `None` from an older page,
+  /// which falls back to `screen_bitrate`.
+  #[serde(default)]
+  pub max_bitrate: Option<u64>,
   /// `screen:<id>` or `window:<id>` from `voice_screen_sources`; `None` on
   /// macOS, where the OS's own sheet does the choosing.
   #[serde(default)]
@@ -729,7 +737,7 @@ pub async fn voice_set_screen(app: AppHandle, args: ScreenArgs) -> VoiceResult<(
     // read it, and simulcast would only add an encode nobody subscribes to.
     simulcast: false,
     video_encoding: Some(VideoEncoding {
-      max_bitrate: screen_bitrate(height, args.max_fps),
+      max_bitrate: args.max_bitrate.unwrap_or_else(|| screen_bitrate(height, args.max_fps)),
       max_framerate: args.max_fps.max(1) as f64,
     }),
     ..Default::default()

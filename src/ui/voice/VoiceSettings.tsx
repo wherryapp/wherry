@@ -66,8 +66,8 @@ const QUALITY_LABELS: Readonly<Record<AudioQuality, string>> = {
   telephone: "Telephone",
   speech: "Speech",
   music: "Music",
-  musicHighQuality: "High quality (default)",
-  studio: "Studio",
+  musicHighQuality: "High quality",
+  studio: "Studio (default)",
 };
 
 /** The camera tiers, in ascending order, with the words the picker shows. */

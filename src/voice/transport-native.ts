@@ -82,13 +82,15 @@ import {
   ROOM_PROBE_EVERY_MS,
   ROOM_PROBE_FIRST_MS,
   screenAudioMode,
-  screenOptionsFor,
+  screenCeilingFor,
+  screenEncodingFor,
   tileRect,
   tileReportKey,
   transportEndFor,
   userIdFromMetadata,
   volumeKey,
   type Rect,
+  type ScreenQuality,
 } from "./transport-rules";
 
 /** One remote participant as the shell reports them (voice/mod.rs `RosterEntry`). */
@@ -773,18 +775,25 @@ export class NativeTransport implements VoiceTransport {
     on: boolean,
     audience = 1,
     choice?: ScreenChoice | null,
+    quality: ScreenQuality | null = null,
   ): Promise<void> {
     const invoke = this.#invoke;
     if (!invoke || this.#session === null) return;
-    // The audience step, read now and never re-applied: see
-    // transport-rules.ts's screenOptionsFor.
-    const ceiling = screenOptionsFor(this.#video.screen, audience);
+    // The person's choice under the grant and the audience step, read now
+    // and never re-applied: see transport-rules.ts's screenOptionsFor.
+    const ceiling = screenCeilingFor(this.#video.screen, audience, quality) ?? {
+      maxHeight: 1080,
+      maxFps: 15,
+    };
     try {
       await invoke("voice_set_screen", {
         args: {
           enabled: on,
-          maxHeight: ceiling?.maxHeight ?? 1080,
-          maxFps: ceiling?.maxFps ?? 15,
+          maxHeight: ceiling.maxHeight,
+          maxFps: ceiling.maxFps,
+          // The one bitrate table (transport-rules.ts's screenEncodingFor):
+          // the shell keeps a fallback only for a page that sends none.
+          maxBitrate: screenEncodingFor(ceiling).maxBitrate,
           // Null where the OS sheet chooses (macOS). The shell refuses to
           // start a capture without one anywhere else, which is what keeps
           // "a display captured with no consent interface" unreachable

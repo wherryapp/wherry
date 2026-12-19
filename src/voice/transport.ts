@@ -25,6 +25,7 @@
 
 import type { RouteRaw } from "./route";
 import type { EchoReport, LocalMedia, VideoQualityRequest, VideoSource } from "./rules";
+import type { ScreenQuality } from "./transport-rules";
 
 // `VideoSource` and `VideoQualityRequest` live in rules.ts, beside the
 // pure decision that produces one (`subscriptionFor`), and are re-exported
@@ -430,11 +431,14 @@ export interface VoiceTransport {
   screenSources(): Promise<ScreenSource[]>;
   /** `audience` is the call's size at publish time; the transport steps a
    *  large call's screen down one height (transport-rules.ts). `choice` is
-   *  required exactly where `screenSources` answered non-empty. */
+   *  required exactly where `screenSources` answered non-empty. `quality` is
+   *  the size and frame rate the person asked for, which the transport
+   *  lowers to the grant (`screenCeilingFor`); null is the grant itself. */
   setScreenShareEnabled(
     on: boolean,
     audience?: number,
     choice?: ScreenChoice | null,
+    quality?: ScreenQuality | null,
   ): Promise<void>;
 
   /**

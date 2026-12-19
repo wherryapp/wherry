@@ -47,8 +47,8 @@ import {
   type Ring,
 } from "./rules.js";
 
-test("audio quality: high quality by default, tiers validated as untrusted input, presets in bits per second", () => {
-  assert.equal(DEFAULT_AUDIO_QUALITY, "musicHighQuality");
+test("audio quality: studio by default, tiers validated as untrusted input, presets in bits per second", () => {
+  assert.equal(DEFAULT_AUDIO_QUALITY, "studio");
   assert.equal(isAudioQuality("studio"), true);
   assert.equal(isAudioQuality("music"), true);
   assert.equal(isAudioQuality("musicHighQuality"), true);

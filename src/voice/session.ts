@@ -717,6 +717,10 @@ class VoiceSession {
       on,
       this.#state.participants.length + 1,
       choice ?? null,
+      // The size and frame rate last chosen (the picker or the share
+      // button's menu), read at each start; the transport lowers it to the
+      // grant.
+      loadVoicePrefs().screenQuality,
     );
     const settled = request.then(
       () => undefined,

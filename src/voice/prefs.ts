@@ -11,6 +11,7 @@ import {
   type AudioQuality,
   type JoinMutePreference,
 } from "./rules";
+import { DEFAULT_SCREEN_QUALITY, readScreenQuality, type ScreenQuality } from "./transport-rules";
 
 const KEY = "messenger.voice.prefs.v1";
 
@@ -90,6 +91,17 @@ export type VoicePrefs = {
    * switch to reach for when that matters more than the glance.
    */
   videoPreview: VideoPreviewMode;
+  /**
+   * The screen-share size and frame rate last chosen, in the share picker or
+   * the share button's menu (docs/prompts/av-quality-plan.md, D4). Read at
+   * each share's start and lowered to the grant there, so it can name more
+   * than a given call allows. A stored value counts only beside
+   * `screenQualityChosen`, as with `audioQuality`: a whole-object save of
+   * another setting writes the default of the day, and that must not pin
+   * it when the default moves.
+   */
+  screenQuality: ScreenQuality;
+  screenQualityChosen: boolean;
 };
 
 /** The call bar's two answers to "somebody is live". */
@@ -117,6 +129,8 @@ const DEFAULTS: VoicePrefs = {
   cameraDeviceId: null,
   videoQuality: "auto",
   videoPreview: "thumbnail",
+  screenQuality: DEFAULT_SCREEN_QUALITY,
+  screenQualityChosen: false,
 };
 
 export function loadVoicePrefs(): VoicePrefs {
@@ -143,6 +157,10 @@ export function loadVoicePrefs(): VoicePrefs {
       cameraDeviceId: typeof parsed.cameraDeviceId === "string" ? parsed.cameraDeviceId : null,
       videoQuality: isVideoQualityTier(parsed.videoQuality) ? parsed.videoQuality : "auto",
       videoPreview: parsed.videoPreview === "badge" ? "badge" : "thumbnail",
+      screenQuality:
+        (parsed.screenQualityChosen === true ? readScreenQuality(parsed.screenQuality) : null) ??
+        DEFAULT_SCREEN_QUALITY,
+      screenQualityChosen: parsed.screenQualityChosen === true,
     };
   } catch {
     return { ...DEFAULTS };
@@ -157,6 +175,7 @@ export function saveVoicePrefs(patch: Partial<VoicePrefs>): VoicePrefs {
   if ("nativeMedia" in patch) next.nativeMediaChosen = true;
   // Likewise the audio tier: only the picker hands one over.
   if ("audioQuality" in patch) next.audioQualityChosen = true;
+  if ("screenQuality" in patch) next.screenQualityChosen = true;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {

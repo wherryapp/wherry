@@ -439,14 +439,18 @@ export function ratesLine(rates: AudioRates | null): string | null {
  * microphone is captured mono. The session hands the bitrate through as a
  * custom preset on both engines.
  *
- * **High quality (96 kbps) is the default since 2026-12-01**, the
- * maintainer's call after a browser test found the lower tiers audibly thin
- * (speech, 24 kbps, was the plan's default, voice-plan.md §6, and music,
- * 48, was the default for a few hours that day). That is the honest end of
- * what a mono voice gains from bits: Opus is generally reported transparent
- * well below it, so `studio` is headroom for music played into a
- * microphone, not a better voice. docs/voice-efficiency.md has why bitrate
- * is a smaller lever on power than the encoder's own complexity.
+ * **Studio (128 kbps) is the default since 2026-12-18**, the maintainer's
+ * call after hearing a clear improvement over 96 kbps
+ * (docs/prompts/av-quality-plan.md, D1). Before that, high quality (96) was
+ * the default from 2026-12-01, after a browser test found the lower tiers
+ * audibly thin (speech, 24 kbps, was the plan's default, voice-plan.md §6).
+ * Opus is generally reported transparent for a mono voice below 128, so
+ * that improvement is worth a blind A/B (the plan's stage A), but the
+ * default stands either way: the product is primarily personal and the
+ * cost is a few tens of kbps per speaker per listener. The tier is a
+ * ceiling, not a rate, so a congested link still drops below it.
+ * docs/voice-efficiency.md has why bitrate is a smaller lever on power
+ * than the encoder's own complexity.
  */
 export type AudioQuality = "telephone" | "speech" | "music" | "musicHighQuality" | "studio";
 
@@ -458,7 +462,7 @@ export const AUDIO_QUALITY_KBPS: Readonly<Record<AudioQuality, number>> = {
   studio: 128,
 };
 
-export const DEFAULT_AUDIO_QUALITY: AudioQuality = "musicHighQuality";
+export const DEFAULT_AUDIO_QUALITY: AudioQuality = "studio";
 
 /** A stored preference is untrusted input: anything not a tier is the default. */
 export function isAudioQuality(value: unknown): value is AudioQuality {

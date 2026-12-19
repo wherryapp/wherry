@@ -24,9 +24,11 @@
 
 import { useMemo, useState } from "react";
 
+import { saveVoicePrefs } from "../../voice/prefs";
 import { screenAudioNote } from "../../voice/transport-rules";
 import type { ScreenChoice, ScreenSource } from "../../voice/session";
 import { Button, Popover } from "../kit";
+import { ScreenQualityRows, useScreenQualityDraft } from "./ScreenQuality";
 
 /**
  * A display's title from libwebrtc is whatever the platform gave it, which
@@ -44,12 +46,15 @@ function labelFor(source: ScreenSource, index: number): string {
 export function ScreenPicker({
   sources,
   anchor,
+  grant,
   onConfirm,
   onCancel,
 }: {
   sources: ScreenSource[];
   /** The button the popover hangs off on desktop. */
   anchor: HTMLElement | null;
+  /** The call's screen grant, which bounds the quality rows. */
+  grant: { maxHeight: number; maxFps: number } | null;
   onConfirm: (choice: ScreenChoice) => void;
   onCancel: () => void;
 }) {
@@ -65,6 +70,9 @@ export function ScreenPicker({
   // Ticked by default: the option exists to be offered, and unticking is
   // one click (the maintainer's decision 3, screen-audio-handoff.md §9).
   const [audio, setAudio] = useState(true);
+  // The remembered size and frame rate, saved only when the share is
+  // confirmed: a cancelled picker changes nothing.
+  const [quality, setQuality] = useScreenQualityDraft();
 
   const group = (title: string, list: ScreenSource[], offset: number) =>
     list.length === 0 ? null : (
@@ -101,6 +109,10 @@ export function ScreenPicker({
           {group("Windows", windows, 0)}
         </div>
 
+        <div className="mt-2 border-t border-neutral-200 pt-1 dark:border-neutral-800">
+          <ScreenQualityRows grant={grant} value={quality} onChange={setQuality} />
+        </div>
+
         <label className="mt-2 flex items-start gap-2 border-t border-neutral-200 px-2 pt-2 dark:border-neutral-800">
           <input
             type="checkbox"
@@ -123,7 +135,13 @@ export function ScreenPicker({
           <Button
             size="sm"
             disabled={!selected}
-            onClick={() => onConfirm({ sourceId: selected, audio })}
+            onClick={() => {
+              // Saved as held, not as this call's grant lowered it, so a
+              // capped call does not overwrite the choice for the next one;
+              // the session reads it when the share starts.
+              saveVoicePrefs({ screenQuality: quality });
+              onConfirm({ sourceId: selected, audio });
+            }}
           >
             Share
           </Button>

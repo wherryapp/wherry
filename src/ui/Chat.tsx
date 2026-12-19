@@ -958,6 +958,7 @@ export function Chat({
         <ScreenPicker
           sources={shortcutPicker}
           anchor={null}
+          grant={voiceState.grant?.screen ?? null}
           onCancel={() => setShortcutPicker(null)}
           onConfirm={(choice) => {
             setShortcutPicker(null);

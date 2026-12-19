@@ -27,6 +27,11 @@ import {
   screenAudioNote,
   screenAudioPublish,
   SCREEN_AUDIO_BITRATE,
+  DEFAULT_SCREEN_QUALITY,
+  readScreenQuality,
+  screenCeilingFor,
+  screenChoicesFor,
+  screenEncodingFor,
   screenOptionsFor,
   screenRungFor,
   screenSourceKind,
@@ -435,9 +440,87 @@ describe("screenRungFor", () => {
     assert.deepEqual(screenRungFor({ maxHeight: 360, maxFps: 30 }), { height: 360, fps: 15 });
     assert.deepEqual(screenRungFor({ maxHeight: 200, maxFps: 30 }), { height: 360, fps: 15 });
   });
+  it("reaches 1440p, and 60 fps only where the ceiling allows 60", () => {
+    assert.deepEqual(screenRungFor({ maxHeight: 1440, maxFps: 30 }), { height: 1440, fps: 30 });
+    assert.deepEqual(screenRungFor({ maxHeight: 1440, maxFps: 60 }), { height: 1440, fps: 60 });
+    assert.deepEqual(screenRungFor({ maxHeight: 2160, maxFps: 59 }), { height: 1440, fps: 30 });
+    assert.deepEqual(screenRungFor({ maxHeight: 360, maxFps: 60 }), { height: 360, fps: 15 });
+  });
+});
+
+describe("screenEncodingFor", () => {
+  it("keeps the bitrates in use before 1440p at 720p and 1080p", () => {
+    assert.deepEqual(screenEncodingFor({ maxHeight: 1080, maxFps: 30 }), { maxBitrate: 5_000_000, maxFramerate: 30 });
+    assert.deepEqual(screenEncodingFor({ maxHeight: 720, maxFps: 30 }), { maxBitrate: 2_000_000, maxFramerate: 30 });
+    assert.deepEqual(screenEncodingFor({ maxHeight: 720, maxFps: 15 }), { maxBitrate: 1_500_000, maxFramerate: 15 });
+  });
+  it("gives 1440p and 60 fps more, as the plan's table says", () => {
+    assert.deepEqual(screenEncodingFor({ maxHeight: 1440, maxFps: 30 }), { maxBitrate: 8_000_000, maxFramerate: 30 });
+    assert.deepEqual(screenEncodingFor({ maxHeight: 1440, maxFps: 60 }), { maxBitrate: 12_000_000, maxFramerate: 60 });
+    assert.deepEqual(screenEncodingFor({ maxHeight: 1080, maxFps: 60 }), { maxBitrate: 8_000_000, maxFramerate: 60 });
+  });
+  it("caps the frame rate at the ceiling's, not the rung's", () => {
+    // A 20 fps grant captures at the 30 fps rung and encodes at most 20.
+    assert.deepEqual(screenEncodingFor({ maxHeight: 1080, maxFps: 20 }), { maxBitrate: 5_000_000, maxFramerate: 20 });
+  });
+});
+
+describe("screen quality choice", () => {
+  it("defaults to 1440p at 30 fps", () => {
+    assert.deepEqual(DEFAULT_SCREEN_QUALITY, { maxHeight: 1440, maxFps: 30 });
+  });
+  it("reads only what the menu offers", () => {
+    assert.deepEqual(readScreenQuality({ maxHeight: 1080, maxFps: 60 }), { maxHeight: 1080, maxFps: 60 });
+    assert.equal(readScreenQuality({ maxHeight: 2160, maxFps: 30 }), null);
+    assert.equal(readScreenQuality({ maxHeight: 1080, maxFps: 24 }), null);
+    assert.equal(readScreenQuality({ maxHeight: "1080", maxFps: 30 }), null);
+    assert.equal(readScreenQuality(null), null);
+    assert.equal(readScreenQuality("1440p"), null);
+  });
+  it("is lowered to the grant and the audience step, never raised", () => {
+    const grant = { maxHeight: 1440, maxFps: 60 };
+    assert.deepEqual(screenCeilingFor(grant, 2, { maxHeight: 1440, maxFps: 30 }), { maxHeight: 1440, maxFps: 30 });
+    assert.deepEqual(screenCeilingFor(grant, 2, { maxHeight: 720, maxFps: 60 }), { maxHeight: 720, maxFps: 60 });
+    assert.deepEqual(screenCeilingFor({ maxHeight: 1080, maxFps: 30 }, 2, { maxHeight: 1440, maxFps: 60 }), {
+      maxHeight: 1080,
+      maxFps: 30,
+    });
+    // A big call steps 1440 down to 1080 whatever was chosen.
+    assert.deepEqual(screenCeilingFor(grant, SCREEN_AUDIENCE_STEP + 1, { maxHeight: 1440, maxFps: 30 }), {
+      maxHeight: 1080,
+      maxFps: 30,
+    });
+    assert.deepEqual(screenCeilingFor(grant, 2, null), grant);
+    assert.equal(screenCeilingFor(null, 2, DEFAULT_SCREEN_QUALITY), null);
+  });
+  it("offers what the grant reaches, with the choice brought inside it", () => {
+    assert.deepEqual(screenChoicesFor({ maxHeight: 1440, maxFps: 60 }, DEFAULT_SCREEN_QUALITY), {
+      heights: [720, 1080, 1440],
+      fps: [15, 30, 60],
+      selected: { maxHeight: 1440, maxFps: 30 },
+    });
+    assert.deepEqual(screenChoicesFor({ maxHeight: 1080, maxFps: 30 }, { maxHeight: 1440, maxFps: 60 }), {
+      heights: [720, 1080],
+      fps: [15, 30],
+      selected: { maxHeight: 1080, maxFps: 30 },
+    });
+    // A hub capped below 720p offers no height; the picker draws no row.
+    assert.deepEqual(screenChoicesFor({ maxHeight: 360, maxFps: 15 }, DEFAULT_SCREEN_QUALITY), {
+      heights: [],
+      fps: [15],
+      selected: { maxHeight: 720, maxFps: 15 },
+    });
+    assert.equal(screenChoicesFor(null, DEFAULT_SCREEN_QUALITY), null);
+  });
 });
 
 describe("screenOptionsFor", () => {
+  it("steps 1440p down to 1080p past the audience threshold", () => {
+    assert.deepEqual(screenOptionsFor({ maxHeight: 1440, maxFps: 60 }, SCREEN_AUDIENCE_STEP + 1), {
+      maxHeight: 1080,
+      maxFps: 60,
+    });
+  });
   const grant = { maxHeight: 1080, maxFps: 15 };
   it("leaves a small call alone", () => {
     assert.deepEqual(screenOptionsFor(grant, 2), grant);

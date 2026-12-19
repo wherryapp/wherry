@@ -20,7 +20,7 @@ import {
   isScriptTransformSupported,
   Room,
   RoomEvent,
-  ScreenSharePresets,
+  VideoPreset,
   Track,
   VideoPresets,
   VideoQuality,
@@ -35,7 +35,6 @@ import {
   type TrackPublication,
   type VideoCodec,
   type VideoEncoding,
-  type VideoPreset,
 } from "livekit-client";
 import { devRelayOnly } from "./relay";
 import { parseRoute, type RouteRaw } from "./route";
@@ -52,14 +51,17 @@ import {
   publishErrorMessage,
   screenAudioCapture,
   screenAudioPublish,
-  screenOptionsFor,
+  screenCeilingFor,
+  screenEncodingFor,
   screenRungFor,
   transportEndFor,
   userIdFromMetadata,
   volumeKey,
+  type ScreenQuality,
 } from "./transport-rules";
 import type {
   FrameTransformKind,
+  ScreenChoice,
   ScreenSource,
   TransportCapabilities,
   TransportConnectOptions,
@@ -166,31 +168,33 @@ function simulcastLayersFor(
   );
 }
 
-/** The SDK preset for `screenRungFor`'s answer (transport-rules.ts). */
+/**
+ * The capture preset for a screen ceiling: `screenRungFor`'s height (16:9,
+ * as the SDK's own `ScreenSharePresets` are) and frame rate, with the one
+ * bitrate table's answer (transport-rules.ts's `screenEncodingFor`). Built
+ * rather than picked from `ScreenSharePresets`, which has no 1440p rung.
+ * The preset's size and frame rate become `getDisplayMedia`'s constraints;
+ * a smaller display is captured at its own size, never scaled up.
+ */
 function screenPresetFor(ceiling: { maxHeight: number; maxFps: number }): VideoPreset {
   const rung = screenRungFor(ceiling);
-  if (rung.height === 1080) {
-    return rung.fps === 30 ? ScreenSharePresets.h1080fps30 : ScreenSharePresets.h1080fps15;
-  }
-  if (rung.height === 720) {
-    return rung.fps === 30 ? ScreenSharePresets.h720fps30 : ScreenSharePresets.h720fps15;
-  }
-  return ScreenSharePresets.h360fps15;
+  const width = Math.round((rung.height * 16) / 9 / 2) * 2;
+  const encoding = screenEncodingFor(ceiling);
+  return new VideoPreset(width, rung.height, encoding.maxBitrate, rung.fps, "medium");
 }
 
 /**
- * A screen's encoding: the preset's bitrate at the granted height, with
- * the granted frame rate on top. The frame rate is the cap that matters --
+ * A screen's encoding: the one table's bitrate at the ceiling's rung, with
+ * the ceiling's frame rate on top. The frame rate is the cap that matters --
  * a still screen costs almost nothing at any rate and a video playing in a
  * shared window costs all of it, so the cap is what bounds the worst case
  * rather than what shapes the common one.
  */
-function screenEncodingFor(
+function screenVideoEncodingFor(
   ceiling: { maxHeight: number; maxFps: number } | null,
 ): VideoEncoding | undefined {
   if (!ceiling) return undefined;
-  const preset = screenPresetFor(ceiling);
-  return { ...preset.encoding, maxFramerate: ceiling.maxFps };
+  return screenEncodingFor(ceiling);
 }
 
 function qualityOf(quality: ConnectionQuality): VoiceQuality {
@@ -278,7 +282,7 @@ export class WebviewTransport implements VoiceTransport {
         videoCodec: options.video.codec satisfies "h264" as VideoCodec,
         simulcast: true,
         videoSimulcastLayers: simulcastLayersFor(options.video.camera),
-        screenShareEncoding: screenEncodingFor(options.video.screen),
+        screenShareEncoding: screenVideoEncodingFor(options.video.screen),
       },
       ...(keys && worker ? { e2ee: { keyProvider: keys, worker } } : {}),
     });
@@ -453,13 +457,18 @@ export class WebviewTransport implements VoiceTransport {
     return [];
   }
 
-  async setScreenShareEnabled(on: boolean, audience = 1): Promise<void> {
+  async setScreenShareEnabled(
+    on: boolean,
+    audience = 1,
+    _choice?: ScreenChoice | null,
+    quality: ScreenQuality | null = null,
+  ): Promise<void> {
     const room = this.#room;
     if (!room) return;
-    // The audience step, read now and never re-applied: see
-    // transport-rules.ts's screenOptionsFor for why a republish mid-share
-    // would be worse than the bandwidth it saved.
-    const ceiling = screenOptionsFor(this.#video.screen, audience);
+    // The person's choice under the grant and the audience step, read now
+    // and never re-applied: see transport-rules.ts's screenOptionsFor for
+    // why a republish mid-share would be worse than the bandwidth it saved.
+    const ceiling = screenCeilingFor(this.#video.screen, audience, quality);
     const audioPublish = screenAudioPublish();
     try {
       await room.localParticipant.setScreenShareEnabled(
@@ -502,11 +511,16 @@ export class WebviewTransport implements VoiceTransport {
         // Publish options for the *audio* track that share carries. The
         // room's defaults are speech settings and wrong for a soundtrack;
         // transport-rules.ts's screenAudioPublish says why each one moves.
+        // livekit-client hands these one set of options to both tracks it
+        // publishes, so the picture's encoding rides here too: the room's
+        // `screenShareEncoding` was chosen at connect from the grant alone,
+        // and this share's choice may be lower.
         {
           dtx: audioPublish.dtx,
           red: audioPublish.red,
           forceStereo: audioPublish.forceStereo,
           audioPreset: { maxBitrate: audioPublish.maxBitrate },
+          ...(ceiling ? { screenShareEncoding: screenEncodingFor(ceiling) } : {}),
         },
       );
     } catch (error) {

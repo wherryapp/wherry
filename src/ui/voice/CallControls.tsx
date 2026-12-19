@@ -23,8 +23,11 @@ import {
   videoNeedsSwitch,
 } from "../../voice/rules";
 import { voice, type ScreenSource } from "../../voice/session";
+import { DEFAULT_SCREEN_QUALITY, screenChoicesFor } from "../../voice/transport-rules";
 import { ScreenPicker } from "./ScreenPicker";
+import { ScreenQualityMenu } from "./ScreenQuality";
 import {
+  ChevronDownIcon,
   IconButton,
   MicIcon,
   MicOffIcon,
@@ -107,6 +110,12 @@ export function CallControls({
     sources: ScreenSource[];
     anchor: HTMLElement;
   } | null>(null);
+  // The share button's quality menu, anchored to its chevron.
+  const [qualityAnchor, setQualityAnchor] = useState<HTMLElement | null>(null);
+  const screenGrant = state.grant?.screen ?? null;
+  const qualityChoices = screenChoicesFor(screenGrant, DEFAULT_SCREEN_QUALITY);
+  const offersQuality =
+    qualityChoices !== null && (qualityChoices.heights.length >= 2 || qualityChoices.fps.length >= 2);
 
   /**
    * Share screen, or stop. The session decides (`pressScreenShare`, the
@@ -194,10 +203,34 @@ export function CallControls({
         </IconButton>
       )}
 
+      {/* The size and frame rate for the next share, beside the button that
+          starts one: a browser and macOS open the platform's picker, which
+          offers no such choice (ScreenQuality.tsx). Drawn wherever the
+          share button is usable, never by platform. */}
+      {showsVideoButton(state, "screen") && screenReason === null && offersQuality && (
+        <IconButton
+          label="Screen share quality"
+          onClick={(event) => setQualityAnchor(event.currentTarget)}
+          className={`-ml-2 !px-0.5 ${tint}`}
+        >
+          <ChevronDownIcon className="h-4 w-4" />
+        </IconButton>
+      )}
+
+      {qualityAnchor && (
+        <ScreenQualityMenu
+          grant={screenGrant}
+          anchor={qualityAnchor}
+          sharing={state.screen.on}
+          onClose={() => setQualityAnchor(null)}
+        />
+      )}
+
       {picking && (
         <ScreenPicker
           sources={picking.sources}
           anchor={picking.anchor}
+          grant={screenGrant}
           onCancel={() => setPicking(null)}
           onConfirm={(choice) => {
             setPicking(null);

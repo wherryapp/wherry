@@ -14,3 +14,10 @@ test("a fresh device has all three microphone processing switches on", () => {
   assert.equal(prefs.noiseSuppression, true);
   assert.equal(prefs.autoGainControl, true);
 });
+
+test("a fresh device sends 128 kbps audio and shares at 1440p 30 fps", () => {
+  const prefs = loadVoicePrefs();
+  assert.equal(prefs.audioQuality, "studio");
+  assert.deepEqual(prefs.screenQuality, { maxHeight: 1440, maxFps: 30 });
+  assert.equal(prefs.screenQualityChosen, false);
+});
