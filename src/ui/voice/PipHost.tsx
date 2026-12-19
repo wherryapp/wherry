@@ -13,10 +13,13 @@
 // - **Subscription.** The call page's tile reports itself invisible the
 //   moment the page closes, which would unsubscribe the track under the PiP
 //   window. The host reports its own `pip` kind (session.ts's `TileKind`)
-//   for as long as the window is open, and a `pip` asker gets the top layer.
-// - **Layer.** livekit-client's adaptive stream sizes a track by its
-//   element's `clientWidth`, even in PiP. So the element is kept, off screen,
-//   at the PiP window's size, and follows its `resize`.
+//   for as long as the window is open.
+// - **Layer.** The layer follows the PiP window's height in device pixels,
+//   classified like any tile (`tile-size.ts`, call-layout-plan.md stage 4):
+//   a PiP window is not assumed large. And livekit-client's adaptive stream
+//   sizes a track by its element's `clientWidth`, even in PiP. So the
+//   element is kept, off screen, at the PiP window's size, and follows its
+//   `resize` (`pip.ts`'s `followWindow`, which also reports the size).
 // - **It ends by itself** when the track goes (the share stopped, the person
 //   left) and when the call ends, as well as when the person closes it.
 //

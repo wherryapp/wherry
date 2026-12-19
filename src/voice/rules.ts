@@ -583,40 +583,72 @@ export function echoLine(report: EchoReport): string {
  *
  * A tile not on screen is unsubscribed outright rather than merely
  * downgraded: a tab with the stage closed should pull no video at all.
- * A screen share is always `high` when visible -- text in a shared window
- * is unreadable at the low layer, which is the entire point of sharing it.
+ *
+ * **The layer follows the size the tile is drawn at** (`size`,
+ * docs/prompts/call-layout-plan.md stage 4), not whether it is on the stage:
+ * a camera dragged large in the strip deserves the top layer as much as a
+ * staged one, and a staged tile is large in practice anyway. A camera asks
+ * for the top layer only when `large`. A screen asks for it unless it is a
+ * `thumb`: text in a shared window is unreadable at the low layer, which is
+ * the entire point of sharing it -- but a 200 px strip thumbnail cannot show
+ * that text at any layer, and the top one is ~8 Mbps since 2026-12-18, so a
+ * thumbnail takes the 720p backup layer. A change of size is never `off`, so
+ * `paceSubscription`'s off/on gap does not apply to it.
  *
  * `topLayerCallSize` is enforced here and only here: past that many
- * participants nobody asks for the top layer, so a large call degrades to
- * medium tiles for everybody rather than dropping frames for whoever has
- * the slowest link. `topLayerViewers` is deliberately NOT enforced --
- * counting concurrent top-layer subscribers per track is something no
- * client can see and the server only could through the SFU's stats API;
- * it is carried, shown in Details, and left to the metering job the plan's
- * §10 names.
+ * participants nobody asks for a camera's top layer, so a large call
+ * degrades to medium tiles for everybody rather than dropping frames for
+ * whoever has the slowest link. `topLayerViewers` is deliberately NOT
+ * enforced -- counting concurrent top-layer subscribers per track is
+ * something no client can see and the server only could through the SFU's
+ * stats API; it is carried, shown in Details, and left to the metering job
+ * the plan's §10 names.
  */
 export function subscriptionFor(input: {
   visible: boolean;
-  pinned: boolean;
+  /** The largest size any asker reports the tile is drawn at
+   *  (`ui/voice/tile-size.ts`), or null when none has measured yet, which
+   *  reads as `small`. */
+  size: TileSize | null;
   source: VideoSource;
   participants: number;
   topLayerCallSize: number | null;
   /** A tile that is a *thumbnail* -- the call bar's live preview -- rather
    *  than something anybody is trying to read. It never asks for the top
-   *  layer, screen or not: the screen exception below exists because text
-   *  in a shared window is unreadable at the low layer, and nothing is
-   *  readable at 96 pixels wide anyway. Without this a bar preview of a
-   *  shared screen would quietly pull full resolution for the whole call. */
+   *  layer, screen or not: nothing is readable at 96 pixels wide. Without
+   *  this a bar preview of a shared screen would quietly pull full
+   *  resolution for the whole call. */
   preview?: boolean;
 }): VideoQualityRequest {
   if (!input.visible) return "off";
   if (input.preview) return "low";
-  if (input.source === "screen") return "high";
-  if (!input.pinned) return "low";
+  const size = input.size ?? "small";
+  if (input.source === "screen") return size === "thumb" ? "low" : "high";
+  if (size !== "large") return "low";
   if (input.topLayerCallSize !== null && input.participants > input.topLayerCallSize) {
     return "low";
   }
   return "high";
+}
+
+/**
+ * How big a video tile is drawn, in device pixels of height, as
+ * `ui/voice/tile-size.ts` classifies it: `large` from 360, `thumb` below
+ * 240, `small` between (with hysteresis there). Ordered smallest first.
+ */
+export type TileSize = "thumb" | "small" | "large";
+
+const TILE_SIZE_ORDER: Record<TileSize, number> = { thumb: 0, small: 1, large: 2 };
+
+/** The largest of the sizes several tiles of one track report -- the page's
+ *  tile, the PiP window: whoever draws it biggest decides the layer. Null
+ *  for none. */
+export function largestTileSize(sizes: Iterable<TileSize>): TileSize | null {
+  let best: TileSize | null = null;
+  for (const size of sizes) {
+    if (best === null || TILE_SIZE_ORDER[size] > TILE_SIZE_ORDER[best]) best = size;
+  }
+  return best;
 }
 
 /** How long a track must stay unwanted before `off` is sent. */

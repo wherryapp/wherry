@@ -8,8 +8,9 @@
 // **It subscribes as a `preview`**, which `session.ts` translates into the
 // low layer whatever the source is (`rules.ts`'s `subscriptionFor`). A
 // screen share at 96 pixels wide must not pull full resolution, and
-// without that distinction it would: screens are otherwise always asked
-// for at `high`, because text in a shared window is unreadable below it.
+// without that distinction it could: a screen otherwise asks for `high`
+// unless a tile reports itself a thumbnail (`tile-size.ts`), and this one
+// does not measure itself -- it is a thumbnail by definition.
 //
 // Somebody on a metered connection turns this into a badge in
 // Settings → Voice; `prefs.videoPreview` is the switch and `CallBar`

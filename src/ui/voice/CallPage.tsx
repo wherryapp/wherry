@@ -23,8 +23,15 @@
 // below a tall one) or Grid (equal tiles, as large as the window allows),
 // with your own tiles last or collapsed to a chip. Nothing overlaps, because
 // on the desktop apps every tile is a native window above this page.
+//
+// **Stage 3** (the same plan): the divider between stage and strip resizes
+// the strip (StripDivider.tsx), and a tile dragged by its caption swaps with
+// another or takes the stage (useTileDrag.ts); every move is also in each
+// tile's `⋯` menu. The strip's order is per call and in memory only
+// (strip-order.ts), so it survives closing and reopening this page during
+// the call and is gone with it.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBackLayer, useOverlayDepth } from "../back";
 import { Button, IconButton, LayoutIcon, LockIcon, Popover, XIcon } from "../kit";
 import { CallControls } from "./CallControls";
@@ -32,13 +39,22 @@ import { voice, type VoiceState } from "../../voice/session";
 import { tilesDrawAbovePage } from "../../voice/rules";
 import { useVoicePrefs } from "../../voice/hooks";
 import { saveVoicePrefs } from "../../voice/prefs";
-import { VideoTile } from "./VideoTile";
+import { VideoTile, type TileAction, type TileDragLook } from "./VideoTile";
+import { StripDivider } from "./StripDivider";
+import { useStripOrder } from "./strip-order";
+import { useTileDrag } from "./useTileDrag";
 import { Segmented } from "./ScreenQuality";
 import { openPictureInPicture } from "./pip";
 import {
   arrange,
   bestGrid,
   collapsedLabel,
+  moveInOrder,
+  planDrop,
+  stageOf,
+  stripPixels,
+  swapWithStage,
+  type DropTarget,
   type CallLayoutMode,
   type CallLayoutPrefs,
   type SelfView,
@@ -116,6 +132,18 @@ function tilesOf(state: VoiceState, selfName: string, selfUserId: string): Tile[
   return [...tiles, ...own];
 }
 
+/** The words under the pointer while a tile is dragged. */
+function dragLabel(tiles: readonly Tile[], key: string, target: DropTarget | null): string {
+  const nameOf = (k: string): string => {
+    const tile = tiles.find((t) => t.key === k);
+    if (!tile) return "this";
+    return tile.source === "screen" ? `${tile.name} · screen` : tile.name;
+  };
+  if (!target) return nameOf(key);
+  if (target.kind === "stage") return `Show ${nameOf(key)} on stage`;
+  return `Swap with ${nameOf(target.key)}`;
+}
+
 function withoutKey({ key: _key, ...rest }: Tile): Omit<Tile, "key"> {
   return rest;
 }
@@ -152,6 +180,19 @@ function useContentSize(): [
 const GAP = 8;
 /** The strip is never thinner than this, whatever the fraction says. */
 const STRIP_MIN_PX = 96;
+
+/**
+ * The fallback for a tile drag that stops arriving once the pointer crosses
+ * a native tile (call-layout-plan.md stage 3, row D-118): cover the page's
+ * own surface for the length of the drag, so the videos blank and the
+ * pointer is the page's again. Off: the drag is *believed* to keep arriving
+ * (Windows' SetCapture, AppKit's mouseDragged) and blanking every video on
+ * every drag is a real cost. Turning it on is this one line; it applies only
+ * where tiles draw above the page, since a webview tile never swallows the
+ * pointer and covering would hide video for nothing. The divider is left
+ * out on purpose: following it is what row D-119 reads.
+ */
+const COVER_PAGE_WHILE_DRAGGING = false;
 
 /**
  * The layout menu: Focus or Grid, the strip's side, and your own tiles.
@@ -222,6 +263,10 @@ export function CallPage({
   const layout = useVoicePrefs().callLayout;
   const [layoutAnchor, setLayoutAnchor] = useState<HTMLElement | null>(null);
   const [setBox, box] = useContentSize();
+  // The divider's size while it is being dragged; saved on release only.
+  const [liveStripSize, setLiveStripSize] = useState<number | null>(null);
+  const [tileDragging, setTileDragging] = useState(false);
+  const [order, setOrder] = useStripOrder(state.call?.id ?? null);
 
   // A native video tile sits above everything the page draws (path (b),
   // src-tauri/src/voice/render.rs), so the page says when something is
@@ -230,10 +275,12 @@ export function CallPage({
   // stack's overlay count against this layer's own position; the transport
   // that has no native tiles ignores the call.
   const overlays = useOverlayDepth();
+  const above = tilesDrawAbovePage(state);
+  const coverForDrag = COVER_PAGE_WHILE_DRAGGING && above && tileDragging;
   useEffect(() => {
     const own = layer.current;
-    voice.setSurfaceCovered("page", own !== null && overlays > own + 1);
-  }, [overlays, layer]);
+    voice.setSurfaceCovered("page", coverForDrag || (own !== null && overlays > own + 1));
+  }, [overlays, layer, coverForDrag]);
   useEffect(() => () => voice.setSurfaceCovered("page", false), []);
 
   // Escape closes it on a keyboard, the same as back does on a phone, and
@@ -258,16 +305,45 @@ export function CallPage({
     tiles,
     prefs: layout,
     staged: state.staged,
-    // The strip's own order is stage 3's (drag to reorder); until then it is
-    // arrival order with your own last.
-    order: [],
+    // What somebody arranged, then arrivals, your own last (orderTiles).
+    order,
     box,
   });
-  // Where the shell draws the picture over this page, every tile's chrome
-  // moves out from under it: a click there never reaches the page and no
-  // hover is ever seen (row D-45). Decided once, here, and passed down --
-  // no component asks which transport it got.
-  const above = tilesDrawAbovePage(state);
+  // `above` (decided once, above, and passed down -- no component asks
+  // which transport it got): where the shell draws the picture over this
+  // page, every tile's chrome moves out from under it, since a click there
+  // never reaches the page and no hover is ever seen (row D-45).
+  const restKeys = rest.map((tile) => tile.key);
+  const stageKey = stage?.key ?? null;
+
+  // Every move, by drag or by menu, goes through here: the order is the
+  // strip as drawn now, rewritten whole, so placed tiles keep their places
+  // when somebody joins (orderTiles puts newcomers after them).
+  const showOnStage = (key: string): void => {
+    if (layout.mode === "grid") {
+      // A grid has no stage to show it on; asking for one means Focus.
+      saveVoicePrefs({ callLayout: { ...layout, mode: "focus" } });
+    }
+    setOrder(swapWithStage(restKeys, key, stageKey));
+    voice.stage(key);
+  };
+  const tileDrag = useTileDrag({
+    onDrop: (from: string, target: DropTarget) => {
+      const plan = planDrop(from, target, restKeys, stageKey);
+      if (!plan) return;
+      setOrder(plan.order);
+      if (plan.stage) voice.stage(plan.stage);
+    },
+    onDragging: setTileDragging,
+  });
+  const dragLook = (key: string): TileDragLook =>
+    tileDrag.drag?.key === key
+      ? "dragging"
+      : tileDrag.drag?.target?.key === key
+        ? "target"
+        : tileDrag.holding === key
+          ? "holding"
+          : null;
 
   // Auto-stage the first screen that arrives, once per screen. A ref rather
   // than state: this must not re-run when the stage changes, or unpinning a
@@ -287,12 +363,8 @@ export function CallPage({
   const pip = state.capabilities.pictureInPicture;
   // One tile's props, wherever the layout puts it. `key` is React's, not a
   // prop: spreading a Tile whole would set it twice.
-  const tileProps = (tile: Tile) => ({
-    ...withoutKey(tile),
-    above,
-    pinned: state.staged === tile.key,
-    onPin: () => voice.stage(state.staged === tile.key ? null : tile.key),
-    onPip:
+  const tileProps = (tile: Tile) => {
+    const onPip =
       pip && !tile.self
         ? () =>
             void openPictureInPicture({
@@ -300,14 +372,62 @@ export function CallPage({
               source: tile.source,
               name: tile.name,
             })
-        : undefined,
-  });
+        : undefined;
+    const onStage = tile.key === stageKey;
+    const at = restKeys.indexOf(tile.key);
+    // The `⋯` menu: every drag, without dragging (and the keyboard's way).
+    const actions: TileAction[] = [];
+    if (onStage) {
+      // Only when taking it off would change something: the page's own
+      // choice (stageOf with nothing staged) may be this same tile.
+      const auto = stageOf(
+        layout.selfView === "chip" ? tiles.filter((t) => !t.self) : tiles,
+        null,
+      );
+      if (state.staged === tile.key && auto?.key !== tile.key) {
+        actions.push({ label: "Take off the stage", onSelect: () => voice.stage(null) });
+      }
+    } else {
+      actions.push({ label: "Show on stage", onSelect: () => showOnStage(tile.key) });
+      if (restKeys.length > 1) {
+        actions.push(
+          {
+            label: "Move earlier",
+            disabled: at <= 0,
+            onSelect: () => setOrder(moveInOrder(restKeys, tile.key, -1)),
+          },
+          {
+            label: "Move later",
+            disabled: at < 0 || at >= restKeys.length - 1,
+            onSelect: () => setOrder(moveInOrder(restKeys, tile.key, 1)),
+          },
+        );
+      }
+    }
+    if (onPip) actions.push({ label: "Picture in picture", onSelect: onPip });
+    // Dragging needs somewhere to drop: another tile, or the stage.
+    const draggable = rest.length + (stage ? 1 : 0) > 1;
+    return {
+      ...withoutKey(tile),
+      above,
+      pinned: state.staged === tile.key,
+      onPin: () => voice.stage(state.staged === tile.key ? null : tile.key),
+      onPip,
+      actions,
+      dragHandle: draggable ? tileDrag.handle(tile.key) : undefined,
+      dragLook: dragLook(tile.key),
+    };
+  };
 
   // The strip's thickness along the stage axis: its width on the right, its
-  // height below.
-  const stripPx = Math.max(
-    STRIP_MIN_PX,
-    Math.round(layout.stripSize * (side === "right" ? box.width : box.height)),
+  // height below. The live size while the divider is dragged, the saved one
+  // otherwise.
+  const stripSize = liveStripSize ?? layout.stripSize;
+  const stageAxis = side === "right" ? box.width : box.height;
+  const stripPx = stripPixels(stripSize, stageAxis, GAP, STRIP_MIN_PX);
+  const commitStripSize = useCallback(
+    (next: number) => saveVoicePrefs({ callLayout: { ...layout, stripSize: next } }),
+    [layout],
   );
   const grid = stage ? null : bestGrid(rest.length, box, GAP);
 
@@ -429,9 +549,19 @@ export function CallPage({
         >
           {stage ? (
             <>
-              <div className="min-h-0 min-w-0 flex-1">
+              <div ref={tileDrag.zone(stage.key, "stage")} className="min-h-0 min-w-0 flex-1">
                 <VideoTile {...tileProps(stage)} large />
               </div>
+              {rest.length > 0 && (
+                <StripDivider
+                  side={side}
+                  size={stripSize}
+                  axisPx={stageAxis}
+                  gap={GAP}
+                  onLive={setLiveStripSize}
+                  onCommit={commitStripSize}
+                />
+              )}
               {rest.length > 0 && (
                 <div
                   // Its own clip: a tile scrolled out of the strip is cut at
@@ -447,6 +577,7 @@ export function CallPage({
                     <VideoTile
                       key={tile.key}
                       {...tileProps(tile)}
+                      rootRef={tileDrag.zone(tile.key, "tile")}
                       sizing={
                         side === "right"
                           ? "w-full aspect-video shrink-0"
@@ -465,7 +596,11 @@ export function CallPage({
                 </p>
               )}
               {rest.map((tile) => (
-                <div key={tile.key} style={{ width: grid?.tileWidth ?? 0 }}>
+                <div
+                  key={tile.key}
+                  ref={tileDrag.zone(tile.key, "tile")}
+                  style={{ width: grid?.tileWidth ?? 0 }}
+                >
                   <VideoTile {...tileProps(tile)} />
                 </div>
               ))}
@@ -479,6 +614,19 @@ export function CallPage({
         is behind this layer: a page you cannot hang up from would be a trap.
       */}
       <CallControls dark />
+
+      {tileDrag.drag && (
+        // What is being moved, under the pointer. Page chrome, so it shows
+        // over the gaps and captions and goes under a native tile's picture;
+        // the target's own caption outline is the part that always shows.
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed z-50 max-w-56 truncate rounded bg-neutral-800/90 px-2 py-1 text-xs text-white shadow-lg"
+          style={{ left: tileDrag.drag.x + 12, top: tileDrag.drag.y + 12 }}
+        >
+          {dragLabel(tiles, tileDrag.drag.key, tileDrag.drag.target)}
+        </div>
+      )}
 
       {layoutAnchor && (
         <LayoutMenu

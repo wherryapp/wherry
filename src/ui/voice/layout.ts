@@ -196,3 +196,175 @@ export function collapsedLabel(tiles: readonly LayoutTile[]): string {
   if (screen) return "You're sharing your screen";
   return "Your camera is on";
 }
+
+// -- stage 3: the divider and the strip's order (call-layout-plan.md) ---------
+
+/** One arrow key's worth of the divider: two hundredths of the stage axis. */
+export const DIVIDER_KEY_STEP = 0.02;
+/** Page Up / Page Down move it ten times as far. */
+export const DIVIDER_PAGE_STEP = 0.1;
+
+/** Two decimals, so repeated key presses never drift into 0.21999999. */
+function roundSize(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * The strip's thickness in pixels for a fraction of the stage axis. The gap
+ * between stage and strip comes off first, so at the maximum (0.5) the two
+ * are exactly equal, which is what row W-166 reads.
+ */
+export function stripPixels(size: number, axisPx: number, gap: number, minPx: number): number {
+  const usable = Math.max(0, axisPx - gap);
+  return Math.max(minPx, Math.round(clampStripSize(size) * usable));
+}
+
+/**
+ * The strip's size after the divider has been dragged `delta` pixels along
+ * the stage axis, from where the drag began. Positive is right (or down),
+ * which is *toward* the strip, so it shrinks; the strip is always after the
+ * stage. Measured from the press, never from the previous move (CLAUDE.md's
+ * tap-versus-drag rule): a slow drag is a run of small moves, and summing
+ * them would accumulate the rounding.
+ */
+export function stripSizeAfterDrag(startSize: number, delta: number, axisPx: number, gap: number): number {
+  const usable = axisPx - gap;
+  if (!(usable > 0)) return clampStripSize(startSize);
+  // Thousandths: finer than a pixel on any window, tidy in storage.
+  return Math.round(clampStripSize(startSize - delta / usable) * 1000) / 1000;
+}
+
+/**
+ * The divider's keyboard: the arrows that move it toward the stage grow the
+ * strip (Left on a strip at the right, Up on a strip below), the opposite
+ * arrows shrink it, Page Up/Down take bigger steps, Home and End go to the
+ * ends. Null for any other key, so the caller leaves it alone (Escape still
+ * closes the page). The arrows of the other axis do nothing: on a vertical
+ * separator Up would be a guess.
+ */
+export function stripSizeForKey(
+  current: number,
+  key: string,
+  side: "right" | "bottom",
+): number | null {
+  const grow = side === "right" ? "ArrowLeft" : "ArrowUp";
+  const shrink = side === "right" ? "ArrowRight" : "ArrowDown";
+  let next: number;
+  if (key === grow) next = current + DIVIDER_KEY_STEP;
+  else if (key === shrink) next = current - DIVIDER_KEY_STEP;
+  else if (key === "PageUp") next = current + DIVIDER_PAGE_STEP;
+  else if (key === "PageDown") next = current - DIVIDER_PAGE_STEP;
+  else if (key === "Home") next = STRIP_SIZE_MIN;
+  else if (key === "End") next = STRIP_SIZE_MAX;
+  else return null;
+  return roundSize(clampStripSize(next));
+}
+
+/**
+ * How a press on a caption becomes a drag: a mouse or a pen once it has
+ * moved past the threshold, a finger only after the hold (ui/sidebar/
+ * reorder.ts's HOLD_MS and HOLD_CANCEL_PX), because on a phone a finger
+ * that moves at once is scrolling the strip. Decided by `pointerType`,
+ * never the user agent.
+ */
+export function dragStartsBy(pointerType: string): "move" | "hold" {
+  return pointerType === "touch" ? "hold" : "move";
+}
+
+/** `key` one place earlier (-1) or later (+1). Unchanged at either end, or
+ *  when the key is not in the list. */
+export function moveInOrder(keys: readonly string[], key: string, delta: -1 | 1): string[] {
+  const from = keys.indexOf(key);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= keys.length) return [...keys];
+  const next = [...keys];
+  next[from] = keys[to] as string;
+  next[to] = key;
+  return next;
+}
+
+/** `a` and `b` trade places. Unchanged unless both are in the list. */
+export function swapInOrder(keys: readonly string[], a: string, b: string): string[] {
+  const i = keys.indexOf(a);
+  const j = keys.indexOf(b);
+  if (i < 0 || j < 0 || i === j) return [...keys];
+  const next = [...keys];
+  next[i] = b;
+  next[j] = a;
+  return next;
+}
+
+/**
+ * `stripKey` goes to the stage and whatever was there (`stageKey`) takes its
+ * place in the strip, so a swap with the stage moves exactly two tiles and
+ * nobody else shifts. Null `stageKey` (a grid of equals) just takes the tile
+ * out of the order.
+ */
+export function swapWithStage(
+  keys: readonly string[],
+  stripKey: string,
+  stageKey: string | null,
+): string[] {
+  const without = stageKey ? keys.filter((key) => key !== stageKey) : [...keys];
+  const at = without.indexOf(stripKey);
+  if (at < 0) return without;
+  if (!stageKey) return without.filter((key) => key !== stripKey);
+  without[at] = stageKey;
+  return without;
+}
+
+/** Where a dragged tile was let go: on another tile, or on the stage. */
+export type DropTarget = { kind: "tile" | "stage"; key: string };
+
+/** One drop zone's box in viewport pixels, already clipped to what shows. */
+export type DropZone = DropTarget & {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
+
+/** The zone under the point, skipping the tile being dragged. */
+export function dropTargetAt(
+  zones: readonly DropZone[],
+  x: number,
+  y: number,
+  dragging: string,
+): DropTarget | null {
+  for (const zone of zones) {
+    if (zone.key === dragging) continue;
+    if (x >= zone.left && x < zone.right && y >= zone.top && y < zone.bottom) {
+      return { kind: zone.kind, key: zone.key };
+    }
+  }
+  return null;
+}
+
+/**
+ * What a drop does. `order` is the strip's (or grid's) keys as drawn now;
+ * `stageKey` the tile on the stage, if any. Returns the order to keep and,
+ * when the stage changes, the tile to stage; null for a drop that changes
+ * nothing.
+ *
+ * - strip tile onto strip tile: they swap;
+ * - strip tile onto the stage, or the stage tile onto a strip tile: that
+ *   strip tile is staged and the old stage tile takes its place.
+ */
+export function planDrop(
+  from: string,
+  target: DropTarget | null,
+  order: readonly string[],
+  stageKey: string | null,
+): { order: string[]; stage?: string } | null {
+  if (!target || target.key === from) return null;
+  if (from === stageKey && order.includes(target.key)) {
+    return { order: swapWithStage(order, target.key, from), stage: target.key };
+  }
+  if (target.kind === "stage" && order.includes(from)) {
+    return { order: swapWithStage(order, from, target.key), stage: from };
+  }
+  if (order.includes(from) && order.includes(target.key)) {
+    return { order: swapInOrder(order, from, target.key) };
+  }
+  return null;
+}

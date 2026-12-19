@@ -1,0 +1,180 @@
+diff --git a/dist/livekit-client.esm.mjs b/dist/livekit-client.esm.mjs
+index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..e1ea239edad9175c5e9a75d20314b06eba5431de 100644
+--- a/dist/livekit-client.esm.mjs
++++ b/dist/livekit-client.esm.mjs
+@@ -19288,11 +19288,10 @@ function computeConnectionStartBitrate(media, trackBitrates, connectionSetupTime
+ function applyVideoStartBitrate(media, codecPayload, startBitrate) {
+   const fmtp = media.fmtp.find(entry => entry.payload === codecPayload);
+   if (fmtp) {
+-    // A payload type is shared across the bundle, so a value written for one section is
+-    // already the connection-level one; leave it rather than rewrite it.
+-    if (!fmtp.config.includes('x-google-start-bitrate')) {
+-      fmtp.config += ";x-google-start-bitrate=".concat(startBitrate);
+-    }
++    // Patched (messenger): written with the one connection-level value, replacing any
++    // earlier one, so a screen share's re-seed (computeScreenShareReseed) is not left
++    // behind a value an earlier offer wrote.
++    fmtp.config = withStartBitrate(fmtp.config, startBitrate);
+   } else {
+     // VP8 and some codecs may not have an existing fmtp line.
+     media.fmtp.push({
+@@ -19302,6 +19301,54 @@ function applyVideoStartBitrate(media, codecPayload, startBitrate) {
+   }
+   return true;
+ }
++/**
++ * Patched (messenger): `config` with `x-google-start-bitrate` set to `startBitrate`, any
++ * earlier value removed.
++ */
++function withStartBitrate(config, startBitrate) {
++  const rest = config.split(';').filter(attr => attr !== '' && !attr.trim().startsWith('x-google-start-bitrate'));
++  rest.push("x-google-start-bitrate=".concat(startBitrate));
++  return rest.join(';');
++}
++/**
++ * Patched (messenger): the start bitrate for a screen share published after this
++ * connection's one hint was spent (on a camera, or on an earlier share), or `undefined`.
++ * `seeded` holds the cids already considered, so each share is considered once.
++ */
++function computeScreenShareReseed(media, trackBitrates, seeded) {
++  for (const m of media) {
++    if (m.type !== 'video' || m.direction === 'recvonly' || m.direction === 'inactive') {
++      continue;
++    }
++    for (const trackbr of trackBitrates) {
++      if (!trackbr.cid || !trackbr.isScreenShare || seeded.has(trackbr.cid)) {
++        continue;
++      }
++      const codecPayload = findTrackCodecPayload(m, trackbr.cid, trackbr.codec);
++      if (!codecPayload) {
++        continue;
++      }
++      return {
++        cid: trackbr.cid,
++        startBitrate: computeTrackStartBitrate(trackbr, undefined)
++      };
++    }
++  }
++  return undefined;
++}
++/**
++ * Patched (messenger): the screen-share cids with a sending section in `media`.
++ */
++function screenShareCidsIn(media, trackBitrates) {
++  const cids = [];
++  for (const trackbr of trackBitrates) {
++    if (!trackbr.cid || !trackbr.isScreenShare) continue;
++    if (media.some(m => m.type === 'video' && m.direction !== 'recvonly' && m.direction !== 'inactive' && findTrackCodecPayload(m, trackbr.cid, trackbr.codec))) {
++      cids.push(trackbr.cid);
++    }
++  }
++  return cids;
++}
+ const PCEvents = {
+   NegotiationStarted: 'negotiationStarted',
+   NegotiationComplete: 'negotiationComplete',
+@@ -19342,6 +19389,16 @@ class PCTransport extends eventsExports.EventEmitter {
+      * bandwidth estimator. A new peer connection (full reconnect) seeds a new estimator.
+      */
+     this.hasAppliedVideoStartBitrate = false;
++    /**
++     * Patched (messenger): the start bitrate the offer now awaiting its answer carried.
++     * libwebrtc, as the offerer, takes a send codec's parameters from the remote answer,
++     * so a hint written only into the local offer never reaches the bandwidth estimator
++     * (measured: docs/voice-efficiency.md, "Share start"). The answer is given the same
++     * value before it is applied.
++     */
++    this.startBitrateForAnswer = undefined;
++    /** Patched (messenger): screen-share cids already seeded, or considered and skipped. */
++    this.seededScreenShareCids = new Set();
+     this.remoteStereoMids = [];
+     this.remoteNackMids = [];
+     // debounced negotiate interface
+@@ -19554,6 +19611,29 @@ class PCTransport extends eventsExports.EventEmitter {
+         if (placeholderMids.size > 0) {
+           conformBundledCodecFmtp(sdpParsed.media, media => placeholderMids.has(getMidString(media.mid)));
+         }
++        // Patched (messenger): the offer's start bitrate, onto every video payload of the
++        // answer (all but the retransmission and redundancy formats), so that libwebrtc --
++        // which reads it from the answer -- applies it. Once: only the answer to the offer
++        // that carried it.
++        const startBitrate = this.startBitrateForAnswer;
++        this.startBitrateForAnswer = undefined;
++        if (startBitrate !== undefined) {
++          sdpParsed.media.forEach(media => {
++            if (media.type !== 'video') return;
++            media.rtp.forEach(rtp => {
++              if (['RTX', 'RED', 'ULPFEC', 'FLEXFEC-03'].includes(rtp.codec.toUpperCase())) return;
++              const fmtp = media.fmtp.find(entry => entry.payload === rtp.payload);
++              if (fmtp) {
++                fmtp.config = withStartBitrate(fmtp.config, startBitrate);
++              } else {
++                media.fmtp.push({
++                  payload: rtp.payload,
++                  config: "x-google-start-bitrate=".concat(startBitrate)
++                });
++              }
++            });
++          });
++        }
+         mungedSDP = libExports.write(sdpParsed);
+       }
+       yield this.setMungedSDP(sd, mungedSDP, true);
+@@ -19677,7 +19757,20 @@ class PCTransport extends eventsExports.EventEmitter {
+         // local video: the hint is connection-level in libwebrtc, so differing per-section
+         // values would be last-writer-wins on m-section order. Offers before any video is
+         // published (data channel or audio only) find no target and leave the latch unset.
+-        const connectionStartBitrate = this.hasAppliedVideoStartBitrate ? undefined : computeConnectionStartBitrate(sdpParsed.media, this.trackBitrates, this.connectionSetupTimeEstimateMs());
++        let connectionStartBitrate = this.hasAppliedVideoStartBitrate ? undefined : computeConnectionStartBitrate(sdpParsed.media, this.trackBitrates, this.connectionSetupTimeEstimateMs());
++        // Patched (messenger): a screen share published once the hint is spent re-seeds the
++        // estimator with its own value, but only upward: never below what the connection
++        // already estimates, so a converged estimator is never pulled down.
++        if (connectionStartBitrate === undefined && this.hasAppliedVideoStartBitrate) {
++          const reseed = computeScreenShareReseed(sdpParsed.media, this.trackBitrates, this.seededScreenShareCids);
++          if (reseed) {
++            this.seededScreenShareCids.add(reseed.cid);
++            const estimate = yield this.outgoingEstimateKbps();
++            if (reseed.startBitrate !== undefined && reseed.startBitrate > estimate) {
++              connectionStartBitrate = reseed.startBitrate;
++            }
++          }
++        }
+         let appliedVideoStartBitrate = false;
+         sdpParsed.media.forEach(media => {
+           ensureIPAddrMatchVersion(media);
+@@ -19728,6 +19821,11 @@ class PCTransport extends eventsExports.EventEmitter {
+         // one-shot hint once the SDP carrying it has been accepted locally.
+         if (appliedVideoStartBitrate && offer.sdp === mungedSdp) {
+           this.hasAppliedVideoStartBitrate = true;
++          // Patched (messenger): see startBitrateForAnswer.
++          this.startBitrateForAnswer = connectionStartBitrate;
++          for (const cid of screenShareCidsIn(sdpParsed.media, this.trackBitrates)) {
++            this.seededScreenShareCids.add(cid);
++          }
+           this.log.info('applied x-google-start-bitrate', {
+             startBitrateKbps: connectionStartBitrate,
+             connectionSetupTimeMs: this.connectionSetupTimeEstimateMs()
+@@ -19781,6 +19879,23 @@ class PCTransport extends eventsExports.EventEmitter {
+     }
+     return this._pc.addTrack(track);
+   }
++  /** Patched (messenger): the selected pair's availableOutgoingBitrate in kbps, 0 unknown. */
++  outgoingEstimateKbps() {
++    return __awaiter(this, void 0, void 0, function* () {
++      try {
++        const stats = yield this.pc.getStats();
++        let estimate = 0;
++        stats.forEach(report => {
++          if (report.type === 'candidate-pair' && report.nominated && report.availableOutgoingBitrate) {
++            estimate = Math.max(estimate, report.availableOutgoingBitrate / 1000);
++          }
++        });
++        return estimate;
++      } catch (_a) {
++        return 0;
++      }
++    });
++  }
+   setTrackCodecBitrate(info) {
+     this.trackBitrates.push(info);
+   }

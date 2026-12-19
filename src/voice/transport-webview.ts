@@ -519,6 +519,18 @@ export class WebviewTransport implements VoiceTransport {
         // publishes, so the picture's encoding rides here too: the room's
         // `screenShareEncoding` was chosen at connect from the grant alone,
         // and this share's choice may be lower.
+        //
+        // The encoding also sets where the share's bandwidth estimate
+        // starts: the SDK seeds 90% of its layers' total through
+        // `x-google-start-bitrate`. Unpatched that seed did nothing (it was
+        // written into the offer, and libwebrtc reads it from the answer)
+        // and a camera spent the connection's only one, so the 1440p layer
+        // was not encoded until the estimate had climbed for 3 to 5 s and
+        // a browser viewer sat on the 720p layer meanwhile.
+        // client/patches/livekit-client@2.25.0.patch carries it into the
+        // answer and lets a share re-seed upward; the reading is
+        // docs/voice-efficiency.md's "A share that starts sharp", the
+        // harness scripts/regress/share-start.mjs.
         {
           dtx: audioPublish.dtx,
           red: audioPublish.red,

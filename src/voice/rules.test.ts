@@ -36,6 +36,7 @@ import {
   videoDisabledReason,
   videoNeedsSwitch,
   subscriptionFor,
+  largestTileSize,
   paceSubscription,
   SUBSCRIPTION_OFF_DELAY_MS,
   SUBSCRIPTION_REON_GAP_MS,
@@ -326,42 +327,45 @@ test("echo: ERLE names the canceller's state; missing numbers are unreported, ne
 // ---------------------------------------------------------------------------
 
 test("a tile nobody can see asks for nothing at all", () => {
-  const off = subscriptionFor({
-    visible: false,
-    pinned: true,
-    source: "camera",
-    participants: 2,
-    topLayerCallSize: 12,
-  });
-  // Not "low": unsubscribed. A tab with the stage closed should pull no
-  // video, which is also the whole of the old-client sympathy answer.
-  assert.equal(off, "off");
-});
-
-test("a screen is always high when visible -- text at the low layer is a smear", () => {
-  for (const pinned of [true, false]) {
-    assert.equal(
-      subscriptionFor({
-        visible: true,
-        pinned,
-        source: "screen",
-        participants: 40,
-        topLayerCallSize: 12,
-      }),
-      "high",
-    );
+  for (const size of ["large", "small", "thumb", null] as const) {
+    const off = subscriptionFor({
+      visible: false,
+      size,
+      source: "camera",
+      participants: 2,
+      topLayerCallSize: 12,
+    });
+    // Not "low": unsubscribed. A tab with the stage closed should pull no
+    // video, which is also the whole of the old-client sympathy answer.
+    assert.equal(off, "off");
   }
 });
 
-test("a visible camera is low unless it is the pinned one", () => {
+test("a visible screen is high unless it is a thumbnail -- text at the low layer is a smear", () => {
+  const base = { visible: true, source: "screen" as const, participants: 40, topLayerCallSize: 12 };
+  // Past topLayerCallSize too: the cutoff is a camera rule.
+  assert.equal(subscriptionFor({ ...base, size: "large" }), "high");
+  assert.equal(subscriptionFor({ ...base, size: "small" }), "high");
+  // Not yet measured reads as small: still readable, still high.
+  assert.equal(subscriptionFor({ ...base, size: null }), "high");
+  // A strip thumbnail cannot show the text at any layer; the 1440p layer is
+  // ~8 Mbps to draw it at 200 px. The 720p backup layer instead (W-168).
+  assert.equal(subscriptionFor({ ...base, size: "thumb" }), "low");
+});
+
+test("a visible camera is high only when drawn large, staged or not", () => {
   const base = { visible: true, source: "camera" as const, participants: 4, topLayerCallSize: 12 };
-  assert.equal(subscriptionFor({ ...base, pinned: false }), "low");
-  assert.equal(subscriptionFor({ ...base, pinned: true }), "high");
+  assert.equal(subscriptionFor({ ...base, size: "large" }), "high");
+  assert.equal(subscriptionFor({ ...base, size: "small" }), "low");
+  assert.equal(subscriptionFor({ ...base, size: "thumb" }), "low");
+  // Before any tile has measured itself: the low layer, as an unpinned
+  // camera always got before stage 4.
+  assert.equal(subscriptionFor({ ...base, size: null }), "low");
 });
 
 test("topLayerCallSize is enforced here and only here", () => {
-  const base = { visible: true, pinned: true, source: "camera" as const, topLayerCallSize: 12 };
-  // At the limit the pinned tile still gets the top layer.
+  const base = { visible: true, size: "large" as const, source: "camera" as const, topLayerCallSize: 12 };
+  // At the limit a large tile still gets the top layer.
   assert.equal(subscriptionFor({ ...base, participants: 12 }), "high");
   // Past it nobody asks for it, which dynacast turns into the sender not
   // encoding it -- no publisher-side republish anywhere.
@@ -371,6 +375,14 @@ test("topLayerCallSize is enforced here and only here", () => {
     subscriptionFor({ ...base, participants: 500, topLayerCallSize: null }),
     "high",
   );
+});
+
+test("largestTileSize: whoever draws the track biggest decides", () => {
+  assert.equal(largestTileSize([]), null);
+  assert.equal(largestTileSize(["thumb"]), "thumb");
+  assert.equal(largestTileSize(["thumb", "small"]), "small");
+  assert.equal(largestTileSize(["small", "large", "thumb"]), "large");
+  assert.equal(largestTileSize(new Set(["large", "small"] as const)), "large");
 });
 
 test("paceSubscription never lets an off and an on arrive close together", () => {
@@ -563,7 +575,7 @@ test("a preview never asks for the top layer, screen or not", () => {
   assert.equal(
     subscriptionFor({
       visible: true,
-      pinned: true,
+      size: "large",
       source: "screen",
       participants: 2,
       topLayerCallSize: 12,
@@ -574,7 +586,7 @@ test("a preview never asks for the top layer, screen or not", () => {
   assert.equal(
     subscriptionFor({
       visible: true,
-      pinned: true,
+      size: "large",
       source: "screen",
       participants: 2,
       topLayerCallSize: 12,
@@ -587,7 +599,7 @@ test("a preview that is not visible is still off", () => {
   assert.equal(
     subscriptionFor({
       visible: false,
-      pinned: false,
+      size: null,
       source: "camera",
       participants: 2,
       topLayerCallSize: 12,

@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@hpke/common@1.10.1': 432a30f7c8f38af137f7c986db55fee6335a4970ecafc2a2da1f02904972a506
+  livekit-client@2.25.0: 1f0f88e4eb75f869cbeab457effe2751d4faaf2b0ba080053aa4d6217f970184
   ts-mls@1.6.4: 0f7fe5e9530e5e98706ec992f9d1d74d934ad3f1e87abd33bbd9a4091e60ee4c
 
 importers:
@@ -50,7 +51,7 @@ importers:
         version: 8.0.3
       livekit-client:
         specifier: 2.25.0
-        version: 2.25.0(@types/dom-mediacapture-record@1.0.22)
+        version: 2.25.0(patch_hash=1f0f88e4eb75f869cbeab457effe2751d4faaf2b0ba080053aa4d6217f970184)(@types/dom-mediacapture-record@1.0.22)
       react:
         specifier: ^19.2.8
         version: 19.2.8
@@ -1722,7 +1723,7 @@ snapshots:
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
 
-  livekit-client@2.25.0(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.25.0(patch_hash=1f0f88e4eb75f869cbeab457effe2751d4faaf2b0ba080053aa4d6217f970184)(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
       '@livekit/protocol': 1.53.0

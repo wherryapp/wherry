@@ -70,6 +70,7 @@ import {
   liveVideoKeys,
   paceSubscription,
   subscriptionFor,
+  largestTileSize,
   videoJustStarted,
   videoLine,
   nativeVideoLine,
@@ -77,6 +78,7 @@ import {
   type EchoReport,
   type MicFailure,
   type MicStatus,
+  type TileSize,
   type VideoQualityRequest,
   type VideoSource,
   type AudioRates,
@@ -443,6 +445,11 @@ class VoiceSession {
    *  `subscriptionFor`, held here rather than in state because it changes
    *  on every scroll and must not re-render the roster. */
   #visibleTiles = new Map<string, Set<TileKind>>();
+  /** How big each asker draws a track, keyed `identity/source` then by
+   *  kind (`setTileSize`). Kept apart from `#visibleTiles` because a tile
+   *  scrolled out of view keeps its size: only the visible askers' sizes
+   *  are read. */
+  #tileSizes = new Map<string, Map<TileKind, TileSize>>();
   /** What was last sent per `identity/source`, and any wait `paceSubscription`
    *  asked for. */
   #paced = new Map<
@@ -801,10 +808,12 @@ class VoiceSession {
    *
    * `kind` says what is asking. A `preview` is the call bar's thumbnail,
    * which never wants more than the low layer however big the sender's
-   * picture is; a `full` tile is one somebody is actually looking at. The
-   * strongest asker wins, so a face that is both previewed in the bar and
-   * pinned on the call page is subscribed as pinned -- `full` last-write
-   * would otherwise let a preview quietly downgrade a tile.
+   * picture is; a `full` tile is one somebody is actually looking at, and a
+   * `pip` one is in the picture-in-picture window. The strongest asker
+   * wins, so a face that is both previewed in the bar and drawn large on
+   * the call page gets the large tile's layer -- `full` last-write would
+   * otherwise let a preview quietly downgrade a tile. How large is
+   * `setTileSize`'s.
    */
   setTileVisible(
     identity: string,
@@ -821,23 +830,36 @@ class VoiceSession {
     this.#applySubscription(identity, source);
   }
 
+  /**
+   * How big one asker draws a track, from `ui/voice/tile-size.ts` (already
+   * settled and with its hysteresis applied), or null when that asker is
+   * gone. Several tiles of one track can exist -- the call page's, the PiP
+   * window -- and the largest visible one decides the layer.
+   */
+  setTileSize(
+    identity: string,
+    source: VideoSource,
+    kind: TileKind,
+    size: TileSize | null,
+  ): void {
+    const key = `${identity}/${source}`;
+    const sizes = this.#tileSizes.get(key) ?? new Map<TileKind, TileSize>();
+    if (sizes.get(kind) === (size ?? undefined)) return;
+    if (size === null) sizes.delete(kind);
+    else sizes.set(kind, size);
+    if (sizes.size === 0) this.#tileSizes.delete(key);
+    else this.#tileSizes.set(key, sizes);
+    // Our own tiles are local previews: there is nothing to subscribe to.
+    if (identity !== "self") this.#applySubscription(identity, source);
+  }
+
   /** Put a tile on the call page's stage (`identity/source`), or null to
-   *  let the page choose. */
+   *  let the page choose. Layout only since stage 4 of
+   *  call-layout-plan.md: the layer follows the size the stage draws the
+   *  tile at (`setTileSize`), not the staging itself. */
   stage(key: string | null): void {
     if (this.#state.staged === key) return;
-    const previous = this.#state.staged;
     this.#set({ staged: key });
-    // Only the two tiles whose answer can have changed.
-    for (const tile of [previous, key]) {
-      if (!tile) continue;
-      const at = tile.lastIndexOf("/");
-      const source = tile.slice(at + 1);
-      const identity = tile.slice(0, at);
-      // Our own tiles are local previews: there is nothing to subscribe to.
-      if (identity !== "self" && (source === "camera" || source === "screen")) {
-        this.#applySubscription(identity, source);
-      }
-    }
   }
 
   /**
@@ -1680,13 +1702,9 @@ class VoiceSession {
       // wide and must not pull a screen share's full resolution.
       preview:
         asking !== undefined && asking.size > 0 && !asking.has("full") && !asking.has("pip"),
-      // On the stage, or popped out into a picture-in-picture window:
-      // somebody is looking at this one on purpose, at a size worth the top
-      // layer (call-layout-plan.md stage 2; stage 4 replaces this with the
-      // size the tile is drawn at).
-      pinned:
-        this.#state.staged === `${identity}/${source}` ||
-        (asking !== undefined && asking.has("pip")),
+      // The biggest any visible asker draws it (call-layout-plan.md stage
+      // 4). A tile that has not measured itself yet reads as small.
+      size: this.#drawnSize(`${identity}/${source}`, asking),
       source,
       // Everybody in the room, this device included: the layer cutoff is
       // about how many streams the SFU is fanning out, not how many other
@@ -1727,6 +1745,15 @@ class VoiceSession {
     paced.sentAt = now;
     if (quality === "off") paced.offWantedSince = null;
     transport.setVideoSubscription(identity, source, quality);
+  }
+
+  /** The largest size reported by an asker that is currently visible. */
+  #drawnSize(key: string, asking: Set<TileKind> | undefined): TileSize | null {
+    const sizes = this.#tileSizes.get(key);
+    if (!sizes || !asking) return null;
+    const visible: TileSize[] = [];
+    for (const [kind, size] of sizes) if (asking.has(kind)) visible.push(size);
+    return largestTileSize(visible);
   }
 
   #clearPacing(): void {
@@ -1954,6 +1981,7 @@ class VoiceSession {
     this.#onVisibility?.();
     this.#onVisibility = null;
     this.#visibleTiles.clear();
+    this.#tileSizes.clear();
     this.#clearPacing();
     if (!input.keepPlan) this.#plan = null;
 
