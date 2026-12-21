@@ -1,30 +1,50 @@
 diff --git a/dist/livekit-client.esm.mjs b/dist/livekit-client.esm.mjs
-index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749ff689e9a8 100644
+index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..4d08fb23a0698e20e212401f96672b24e5382249 100644
 --- a/dist/livekit-client.esm.mjs
 +++ b/dist/livekit-client.esm.mjs
-@@ -19172,13 +19172,20 @@ function findTrackCodecPayload(media, cid, codec) {
+@@ -19156,6 +19156,14 @@ function findTrackCodecPayload(media, cid, codec) {
+   }
+   return (_c = (_b = media.rtp.find(rtp => rtp.codec.toUpperCase() === codec.toUpperCase())) === null || _b === void 0 ? void 0 : _b.payload) !== null && _c !== void 0 ? _c : 0;
+ }
++/**
++ * Patched (messenger): the most a screen share's start bitrate hint may ask for, in kbps: as the
++ * connection's first video, when nothing is known of the uplink, and as a re-seed, when it is.
++ */
++const maxScreenShareStartBitrateKbps = 2500;
++const maxScreenShareReseedKbps = 4000;
++/** Patched (messenger): how far above a live estimate a share's re-seed may jump. */
++const maxScreenShareReseedMultiple = 3;
+ /**
+  * Start bitrate hinted for a single track, or `undefined` when its target is too low to
+  * be worth seeding.
+@@ -19166,19 +19174,24 @@ function findTrackCodecPayload(media, cid, codec) {
+  * high-bitrate track; screen share is exempt, because its content needs the bitrate
+  * immediately to stay legible.
+  *
++ * Patched (messenger): a screen share is capped too, at `screenShareCap`.
++ *
+  * The cap is lowered for a connection that was slow to set up (`computeStartBitrateCap`), and
+  * for one the browser reports as slow (`connectionEffectiveTypeStartBitrateCap`), whichever is
+  * lower. Screen share is exempt from both, however slow the connection.
   *
   * @internal
   */
-+/** Patched (messenger): the most a screen share's start bitrate hint may ask for, in kbps. */
-+const maxScreenShareStartBitrateKbps = 4000;
-+/** Patched (messenger): how far above a live estimate a share's re-seed may jump. */
-+const maxScreenShareReseedMultiple = 3;
- function computeTrackStartBitrate(trackbr, connectionSetupTimeMs) {
+-function computeTrackStartBitrate(trackbr, connectionSetupTimeMs) {
++function computeTrackStartBitrate(trackbr, connectionSetupTimeMs, screenShareCap = maxScreenShareStartBitrateKbps) {
    if (trackbr.maxbr < minTargetBitrateKbps) {
      return undefined;
    }
    const calculated = Math.min(Math.round(trackbr.maxbr * startBitrateMultiplier), trackbr.maxbr);
    if (trackbr.isScreenShare) {
 -    return calculated;
-+    // Patched (messenger): capped. 90% of a 1440p layer is 7-9 Mbps, and starting there on a
-+    // 3 to 5 Mbps uplink queued half a second of the sharer's voice behind the picture
-+    // (measured: docs/voice-efficiency.md, "Share start").
-+    return Math.min(calculated, maxScreenShareStartBitrateKbps);
++    // Patched (messenger): capped. 90% of a 1440p layer is 7-9 Mbps, and starting there on an
++    // emulated 3 to 5 Mbps uplink queued the sharer's voice behind the picture. Measured against
++    // 4000 and no hint: docs/voice-efficiency.md, "Share start".
++    return Math.min(calculated, screenShareCap);
    }
    const cap = Math.min(computeStartBitrateCap(connectionSetupTimeMs), connectionEffectiveTypeStartBitrateCap());
    return Math.min(calculated, cap);
-@@ -19288,11 +19295,10 @@ function computeConnectionStartBitrate(media, trackBitrates, connectionSetupTime
+@@ -19288,11 +19301,10 @@ function computeConnectionStartBitrate(media, trackBitrates, connectionSetupTime
  function applyVideoStartBitrate(media, codecPayload, startBitrate) {
    const fmtp = media.fmtp.find(entry => entry.payload === codecPayload);
    if (fmtp) {
@@ -40,7 +60,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
    } else {
      // VP8 and some codecs may not have an existing fmtp line.
      media.fmtp.push({
-@@ -19302,6 +19308,54 @@ function applyVideoStartBitrate(media, codecPayload, startBitrate) {
+@@ -19302,6 +19314,54 @@ function applyVideoStartBitrate(media, codecPayload, startBitrate) {
    }
    return true;
  }
@@ -73,7 +93,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
 +      }
 +      return {
 +        cid: trackbr.cid,
-+        startBitrate: computeTrackStartBitrate(trackbr, undefined)
++        startBitrate: computeTrackStartBitrate(trackbr, undefined, maxScreenShareReseedKbps)
 +      };
 +    }
 +  }
@@ -95,7 +115,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
  const PCEvents = {
    NegotiationStarted: 'negotiationStarted',
    NegotiationComplete: 'negotiationComplete',
-@@ -19342,6 +19396,16 @@ class PCTransport extends eventsExports.EventEmitter {
+@@ -19342,6 +19402,16 @@ class PCTransport extends eventsExports.EventEmitter {
       * bandwidth estimator. A new peer connection (full reconnect) seeds a new estimator.
       */
      this.hasAppliedVideoStartBitrate = false;
@@ -112,7 +132,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
      this.remoteStereoMids = [];
      this.remoteNackMids = [];
      // debounced negotiate interface
-@@ -19554,6 +19618,29 @@ class PCTransport extends eventsExports.EventEmitter {
+@@ -19554,6 +19624,29 @@ class PCTransport extends eventsExports.EventEmitter {
          if (placeholderMids.size > 0) {
            conformBundledCodecFmtp(sdpParsed.media, media => placeholderMids.has(getMidString(media.mid)));
          }
@@ -142,7 +162,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
          mungedSDP = libExports.write(sdpParsed);
        }
        yield this.setMungedSDP(sd, mungedSDP, true);
-@@ -19677,7 +19764,23 @@ class PCTransport extends eventsExports.EventEmitter {
+@@ -19677,7 +19770,23 @@ class PCTransport extends eventsExports.EventEmitter {
          // local video: the hint is connection-level in libwebrtc, so differing per-section
          // values would be last-writer-wins on m-section order. Offers before any video is
          // published (data channel or audio only) find no target and leave the latch unset.
@@ -158,7 +178,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
 +            const estimate = yield this.outgoingEstimateKbps();
 +            // Video has been sent by now, so the estimate is a reading of this uplink: jump
 +            // towards the share's rate, not past a small multiple of what was measured.
-+            const seed = reseed.startBitrate === undefined || estimate <= 0 ? reseed.startBitrate : Math.min(reseed.startBitrate, Math.round(estimate * maxScreenShareReseedMultiple));
++            const seed = reseed.startBitrate === undefined ? undefined : Math.min(reseed.startBitrate, estimate > 0 ? Math.round(estimate * maxScreenShareReseedMultiple) : maxScreenShareStartBitrateKbps);
 +            if (seed !== undefined && seed > estimate) {
 +              connectionStartBitrate = seed;
 +            }
@@ -167,7 +187,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
          let appliedVideoStartBitrate = false;
          sdpParsed.media.forEach(media => {
            ensureIPAddrMatchVersion(media);
-@@ -19728,6 +19831,11 @@ class PCTransport extends eventsExports.EventEmitter {
+@@ -19728,6 +19837,11 @@ class PCTransport extends eventsExports.EventEmitter {
          // one-shot hint once the SDP carrying it has been accepted locally.
          if (appliedVideoStartBitrate && offer.sdp === mungedSdp) {
            this.hasAppliedVideoStartBitrate = true;
@@ -179,7 +199,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..ff15cbec8ee9dacdc3c75f2b1318749f
            this.log.info('applied x-google-start-bitrate', {
              startBitrateKbps: connectionStartBitrate,
              connectionSetupTimeMs: this.connectionSetupTimeEstimateMs()
-@@ -19781,6 +19889,23 @@ class PCTransport extends eventsExports.EventEmitter {
+@@ -19781,6 +19895,23 @@ class PCTransport extends eventsExports.EventEmitter {
      }
      return this._pc.addTrack(track);
    }
