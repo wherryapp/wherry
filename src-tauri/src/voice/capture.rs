@@ -43,10 +43,31 @@ use livekit::webrtc::desktop_capturer::{
   CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions, DesktopFrame,
 };
 use livekit::webrtc::native::yuv_helper;
-use livekit::webrtc::video_frame::{I420Buffer, VideoBuffer, VideoFrame, VideoRotation};
+use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
+use livekit::webrtc::video_frame::{I420Buffer, NV12Buffer, VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 
 use super::VoiceError;
+
+/// Sends an NV12 picture, as I420. **No NV12 buffer may reach
+/// `capture_frame`**: a local track's frames also go to our own preview tile,
+/// and the SDK's `VideoFrameBufferType` lacks libwebrtc's I210 and I410, so it
+/// numbers NV12 6 where libwebrtc says 8. `new_video_frame_buffer` then hits
+/// `unreachable!()` inside a C++ callback, which aborts the process: the app
+/// vanished the moment a real camera met its own preview (rows D-122, D-123).
+/// The synthetic sweep is I420, which is why no earlier row saw it.
+pub(super) fn send_nv12(source: &NativeVideoSource, buffer: &NV12Buffer) {
+  send_i420(source, &buffer.to_i420());
+}
+
+pub(super) fn send_i420(source: &NativeVideoSource, buffer: &I420Buffer) {
+  source.capture_frame(&VideoFrame {
+    rotation: VideoRotation::VideoRotation0,
+    timestamp_us: 0,
+    frame_metadata: None,
+    buffer,
+  });
+}
 
 /// A camera as the picker lists it.
 #[derive(serde::Serialize, Clone, Debug)]
@@ -515,7 +536,7 @@ pub mod mac {
   use std::time::Duration;
 
   use block2::RcBlock;
-  use livekit::webrtc::video_frame::{NV12Buffer, VideoFrame, VideoRotation};
+  use livekit::webrtc::video_frame::NV12Buffer;
   use livekit::webrtc::video_source::native::NativeVideoSource;
   use objc2::rc::Retained;
   use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol};
@@ -643,12 +664,7 @@ pub mod mac {
               dst.copy_from_slice(src);
             }
             CVPixelBufferUnlockBaseAddress(pixels, LOCK_READ_ONLY);
-            shared.source.capture_frame(&VideoFrame {
-              rotation: VideoRotation::VideoRotation0,
-              timestamp_us: 0,
-              frame_metadata: None,
-              buffer,
-            });
+            super::send_nv12(&shared.source, &buffer);
             shared.frames.fetch_add(1, Ordering::Relaxed);
           } else {
             CVPixelBufferUnlockBaseAddress(pixels, LOCK_READ_ONLY);
@@ -903,7 +919,7 @@ pub mod win {
   use std::sync::Arc;
   use std::time::{Duration, Instant};
 
-  use livekit::webrtc::video_frame::{NV12Buffer, VideoFrame, VideoRotation};
+  use livekit::webrtc::video_frame::NV12Buffer;
   use livekit::webrtc::video_source::native::NativeVideoSource;
   use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
   use windows::Win32::Media::MediaFoundation::*;
@@ -1291,12 +1307,7 @@ pub mod win {
       Some((w, h)) => buffer.scale(w as i32, h as i32),
       None => buffer,
     };
-    source.capture_frame(&VideoFrame {
-      rotation: VideoRotation::VideoRotation0,
-      timestamp_us: 0,
-      frame_metadata: None,
-      buffer,
-    });
+    super::send_nv12(source, &buffer);
     true
   }
 
@@ -1528,5 +1539,34 @@ pub mod win {
       }
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use futures_util::StreamExt;
+  use livekit::track::LocalVideoTrack;
+  use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
+  use livekit::webrtc::video_stream::native::NativeVideoStream;
+
+  /// A camera's picture reaches our own preview. Sent as NV12 this does not
+  /// fail, it aborts the test process (see `send_nv12`).
+  #[test]
+  fn an_nv12_picture_reaches_a_local_preview() {
+    let arrived = tauri::async_runtime::block_on(async {
+      let source = NativeVideoSource::new(VideoResolution { width: 640, height: 360 }, false);
+      let track = LocalVideoTrack::create_video_track("preview", RtcVideoSource::Native(source.clone()));
+      let mut stream = NativeVideoStream::new(track.rtc_track());
+      let picture = NV12Buffer::new(640, 360);
+      for _ in 0..50 {
+        send_nv12(&source, &picture);
+        if let Ok(frame) = tokio::time::timeout(Duration::from_millis(40), stream.next()).await {
+          return frame.map(|f| (f.buffer.width(), f.buffer.height()));
+        }
+      }
+      None
+    });
+    assert_eq!(arrived, Some((640, 360)));
   }
 }

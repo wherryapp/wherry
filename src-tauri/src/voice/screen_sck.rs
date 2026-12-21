@@ -53,7 +53,8 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
-use livekit::webrtc::video_frame::{NV12Buffer, VideoFrame, VideoRotation};
+use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
+use livekit::webrtc::video_frame::{I420Buffer, NV12Buffer};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{class, define_class, msg_send, AnyThread, DefinedClass};
@@ -522,20 +523,15 @@ struct Shared {
   fps: u32,
   max_height: u32,
   /// The last picture sent, and when, for the repeat (`REPEAT_AFTER`).
-  last: Mutex<Option<(NV12Buffer, Instant)>>,
+  last: Mutex<Option<(I420Buffer, Instant)>>,
   /// One log line for the first frame.
   announced: AtomicBool,
 }
 
 impl Shared {
-  fn send(&self, buffer: &NV12Buffer) {
+  fn send(&self, buffer: &I420Buffer) {
     if let Some(source) = self.slot.lock().unwrap().as_ref() {
-      source.capture_frame(&VideoFrame {
-        rotation: VideoRotation::VideoRotation0,
-        timestamp_us: 0,
-        frame_metadata: None,
-        buffer,
-      });
+      super::capture::send_i420(source, buffer);
       self.frames.fetch_add(1, Ordering::Relaxed);
     }
   }
@@ -614,6 +610,9 @@ impl Shared {
     if let Some(first) = self.inner.lock().unwrap().first.take() {
       let _ = first.send((width as u32, height as u32));
     }
+    // I420 from here: an NV12 buffer in our own preview aborts the process
+    // (capture.rs's `send_nv12`).
+    let buffer = buffer.to_i420();
     self.send(&buffer);
     *self.last.lock().unwrap() = Some((buffer, Instant::now()));
   }
