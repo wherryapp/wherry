@@ -33,10 +33,13 @@
 //   Windows name a Bluetooth or Continuity device after its owner ("Connor's
 //   AirPods"), so a capitalised possessive is replaced and the model kept
 //   ("[name]'s AirPods") -- the model is the half that diagnoses an audio
-//   interface. Tokens, query strings, e-mail addresses, IP and hardware
+//   interface. That rule only knows a capitalised English possessive, so a
+//   label is also reduced where it is logged (`device_label`): one that reads
+//   as somebody's own device keeps its model words and nothing else. Tokens, query strings, e-mail addresses, IP and hardware
 //   addresses, long key-shaped runs and the home directory go too. The
-//   residual case: a device the person renamed to carry their name without
-//   a possessive ("Connor Mic") is not recognised. Window titles (which can
+//   residual case: a device renamed to carry a name with no possessive and
+//   no phone, laptop or earbud word in it ("Connor Mic") is not recognised,
+//   which is why the export's header says device names are in the file. Window titles (which can
 //   carry a conversation's name) are logged only by a debug knob and never
 //   reach a release build.
 // - **No page channel.** The page cannot write here: the plugin's own `log`
@@ -85,10 +88,72 @@ pub fn release_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         utc_stamp(SystemTime::now()),
         record.level(),
         record.target(),
-        redact(&message.to_string())
+        redact(&bounded(record.target(), &message.to_string()))
       ))
     })
     .build()
+}
+
+/// A dependency's line, kept to its opening. The LiveKit SDK's "… is taking
+/// too much time: {event:?}" errors print the whole event -- display names, ICE
+/// credentials, SDP -- which no pattern can be trusted to take apart, so what
+/// follows that phrase is dropped and any other foreign line is cut short.
+/// Our own lines (`app_lib`) are written to be logged and pass whole.
+fn bounded(target: &str, message: &str) -> String {
+  const FOREIGN_MAX: usize = 300;
+  const DUMP: &str = "taking too much time";
+  if target.starts_with("app_lib") {
+    return message.to_string();
+  }
+  if let Some(at) = message.find(DUMP) {
+    return format!("{} [event dropped]", &message[..at + DUMP.len()]);
+  }
+  match message.char_indices().nth(FOREIGN_MAX) {
+    Some((at, _)) => format!("{} [cut]", &message[..at]),
+    None => message.to_string(),
+  }
+}
+
+/// A device's label as it may be logged. Phones, laptops and earbuds are
+/// named after their owner by the system that made them ("JB’s AirPods",
+/// "AirPods de María"), in every language and case, so a label that carries a
+/// possessive or one of those words keeps only the words that say what the
+/// device *is*. Any other label ("Microphone (2- Scarlett 2i2 USB)") is whole.
+pub fn device_label(label: &str) -> String {
+  const OWNED: &[&str] = &[
+    "airpods", "iphone", "ipad", "macbook", "imac", "beats", "buds", "earbuds", "galaxy", "pixel", "watch",
+  ];
+  const MODEL: &[&str] = &[
+    "2nd", "3rd", "4th", "ag", "air", "airpods", "array", "audio", "beats", "bluetooth", "buds", "built-in",
+    "camera", "continuity", "desk", "display", "earbuds", "external", "find", "fit", "flex", "galaxy", "gen",
+    "generation", "hands-free", "headphones", "headset", "imac", "input", "ipad", "iphone", "macbook", "max",
+    "mic", "microphone", "mini", "my", "output", "pixel", "plus", "pro", "solo", "speaker", "speakers",
+    "stereo", "studio", "ultra", "usb", "view", "watch",
+  ];
+  let core = |word: &str| {
+    word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+  };
+  let possessive = |word: &str| {
+    let word = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').to_lowercase();
+    ["'s", "’s", "s'", "s’"].iter().any(|end| word.ends_with(end))
+  };
+  let words: Vec<&str> = label.split_whitespace().collect();
+  if !words.iter().any(|w| possessive(w) || OWNED.contains(&core(w).as_str())) {
+    return label.to_string();
+  }
+  let mut out: Vec<&str> = Vec::new();
+  for word in words {
+    let core = core(word);
+    let known = MODEL.contains(&core.as_str())
+      || core.is_empty()
+      || (core.len() <= 2 && core.bytes().all(|b| b.is_ascii_digit()));
+    if known {
+      out.push(word);
+    } else if out.last() != Some(&"[name]") {
+      out.push("[name]");
+    }
+  }
+  out.join(" ")
 }
 
 /// The first line of every launch: which build, on what. No machine name.
@@ -117,7 +182,9 @@ struct Rules {
   ipv6: Regex,
   long_run: Regex,
   possessive: Regex,
-  home: Option<String>,
+  home: Option<Regex>,
+  /// Anybody's home directory, where `home` did not know it.
+  user_dir: Regex,
 }
 
 fn rules() -> &'static Rules {
@@ -153,15 +220,34 @@ fn rules() -> &'static Rules {
     // capitalised words ending in a possessive. ALL-CAPS words ("SDK's") are
     // left alone; the first letter must be followed by a lower-case one.
     possessive: Regex::new(r"(?:\b\p{Lu}\p{Ll}[\p{L}-]*\s+)*\b\p{Lu}\p{Ll}[\p{L}-]*['’]s\b").unwrap(),
-    home: home_dir(),
+    home: home_pattern(["HOME", "USERPROFILE"].iter().filter_map(|k| std::env::var(k).ok())),
+    user_dir: Regex::new(
+      r#"(?:(?i:[a-z]:[\\/]+users)|/Users|/home)[\\/]+(?:[^\\/"'<>|:\r\n]+([\\/])|[^\s\\/"'<>|:]+)"#,
+    )
+    .unwrap(),
   })
 }
 
-fn home_dir() -> Option<String> {
-  let raw = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok())?;
-  let trimmed = raw.trim_end_matches(['/', '\\']).to_string();
-  // "/" or "C:" alone would replace far too much.
-  (trimmed.len() > 3).then_some(trimmed)
+/// The home directory however a line spells it: either slash, doubled by a
+/// `{:?}`, any case. Both variables, because a Windows process started from a
+/// Unix-like shell has a `HOME` that is not the profile.
+fn home_pattern(homes: impl Iterator<Item = String>) -> Option<Regex> {
+  let spelled: Vec<String> = homes
+    // "/" or "C:" alone would replace far too much.
+    .filter(|home| home.trim_end_matches(['/', '\\']).len() > 3)
+    .map(|home| {
+      home
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join(r"[\\/]+")
+    })
+    .collect();
+  if spelled.is_empty() {
+    return None;
+  }
+  Regex::new(&format!(r"(?i)[\\/]*(?:{})\b", spelled.join("|"))).ok()
 }
 
 /// A short, per-launch hash: equal inputs give equal outputs within one run of
@@ -188,8 +274,9 @@ pub fn redact(line: &str) -> String {
 fn redact_with(line: &str, r: &Rules) -> String {
   let mut s = line.to_string();
   if let Some(home) = &r.home {
-    s = s.replace(home.as_str(), "~");
+    s = home.replace_all(&s, "~").into_owned();
   }
+  s = r.user_dir.replace_all(&s, "~$1").into_owned();
   s = r.url_tail.replace_all(&s, "$1?[redacted]").into_owned();
   s = r.jwt.replace_all(&s, "[token]").into_owned();
   s = r.email.replace_all(&s, "[email]").into_owned();
@@ -331,8 +418,9 @@ pub fn diagnostics_export(app: tauri::AppHandle) -> Result<Exported, String> {
   let header = format!(
     "Wherry diagnostics\nversion {} on {} {}\nexported {}\n\n\
      The desktop app's own log: calls, devices and errors, times in UTC. \
-     It holds no messages, names, contacts or conversation ids; peers appear \
-     only as short codes that change every launch.\n",
+     It holds no messages, contacts or conversation ids; peers appear only as \
+     short codes that change every launch. It lists your microphones, speakers \
+     and cameras by model.\n",
     app.package_info().version,
     std::env::consts::OS,
     std::env::consts::ARCH,
@@ -436,7 +524,7 @@ mod tests {
   use std::time::Duration;
 
   fn r(line: &str) -> String {
-    let rules = Rules { home: Some("/Users/someone".into()), ..build_without_home() };
+    let rules = Rules { home: home_pattern(["/Users/someone".to_string()].into_iter()), ..build_without_home() };
     redact_with(line, &rules)
   }
 
@@ -455,6 +543,7 @@ mod tests {
       long_run: shared.long_run.clone(),
       possessive: shared.possessive.clone(),
       home: None,
+      user_dir: shared.user_dir.clone(),
     }
   }
 
@@ -495,6 +584,52 @@ mod tests {
     assert_eq!(r("mail to a.person+x@example.co.uk failed"), "mail to [email] failed");
     assert_eq!(r("open /Users/someone/Library/Logs/x"), "open ~/Library/Logs/x");
     assert_eq!(r("key q8Zr4vN2xLp9Tg7Wm3Kc5Yb1Hd6Fs0Je2Qa4Uo8Ri9P="), "key [redacted]");
+  }
+
+  #[test]
+  fn a_windows_home_goes_however_it_is_spelled() {
+    let mut rules = build_without_home();
+    rules.home = home_pattern([r"C:\Users\Jo Smith".to_string()].into_iter());
+    for line in [
+      r"open C:\Users\Jo Smith\AppData\x",
+      r#"open "C:\\Users\\Jo Smith\\AppData\\x""#,
+      "open c:/users/jo smith/AppData/x",
+    ] {
+      let out = redact_with(line, &rules);
+      assert!(!out.to_lowercase().contains("smith") && out.contains('~'), "{out}");
+    }
+    // Somebody else's, or ours with neither variable set.
+    assert_eq!(r(r"open D:\Users\Ana Ruiz\x"), r"open ~\x");
+    assert_eq!(r("open /home/ana/x"), "open ~/x");
+    assert_eq!(r("open /Users/ana"), "open ~");
+  }
+
+  #[test]
+  fn a_personal_device_keeps_only_its_model() {
+    for (label, logged) in [
+      ("Connor's AirPods Pro", "[name] AirPods Pro"),
+      ("JB’s AirPods", "[name] AirPods"),
+      ("connor's iphone Microphone", "[name] iphone Microphone"),
+      ("AirPods de María", "AirPods [name]"),
+      ("Headset (Mary Jane's Galaxy Buds2 Pro)", "Headset [name] Galaxy [name] Pro)"),
+      ("MacBook Pro Microphone", "MacBook Pro Microphone"),
+      ("JB's Scarlett", "[name]"),
+      // Nobody's: whole, and what the rig's rows read.
+      ("Microphone (2- Scarlett 2i2 USB)", "Microphone (2- Scarlett 2i2 USB)"),
+      ("VCamSample (Windows Virtual Camera)", "VCamSample (Windows Virtual Camera)"),
+    ] {
+      assert_eq!(device_label(label), logged);
+    }
+  }
+
+  #[test]
+  fn a_dependency_cannot_dump_an_event() {
+    let dump = "signal_event taking too much time: Update { name: \"Mary\", ice_pwd: \"s3\" }";
+    assert_eq!(bounded("livekit::rtc_engine", dump), "signal_event taking too much time [event dropped]");
+    let long = "é".repeat(400);
+    assert_eq!(bounded("libwebrtc", &long), format!("{} [cut]", "é".repeat(300)));
+    assert_eq!(bounded("app_lib::voice", &long), long);
+    assert_eq!(bounded("livekit", "connection lost"), "connection lost");
   }
 
   #[test]

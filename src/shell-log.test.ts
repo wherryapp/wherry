@@ -36,5 +36,7 @@ test("a failure from an older shell says to update, others carry the reason", ()
 
 test("the sentence says what is in the file and what is not", () => {
   assert.match(SHELL_LOG_SENTENCE, /calls, devices and errors/);
-  assert.match(SHELL_LOG_SENTENCE, /no messages, names, contacts or conversation ids/);
+  assert.match(SHELL_LOG_SENTENCE, /no messages, contacts or conversation ids/);
+  // Labels can carry a name no rule recognises, so the file does not claim none.
+  assert.match(SHELL_LOG_SENTENCE, /lists your audio and camera devices by model/);
 });

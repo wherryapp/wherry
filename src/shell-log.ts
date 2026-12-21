@@ -12,7 +12,7 @@ import type { Shell } from "./api/shell";
 
 /** The one sentence under the control: what the file holds and what it does not. */
 export const SHELL_LOG_SENTENCE =
-  "Saves the desktop app's own log of calls, devices and errors to a file you can send when something goes wrong. It holds no messages, names, contacts or conversation ids.";
+  "Saves the desktop app's own log of calls, devices and errors to a file you can send when something goes wrong. It holds no messages, contacts or conversation ids, and lists your audio and camera devices by model.";
 
 /**
  * Shown only in a desktop shell: the bundle says it is the desktop build and

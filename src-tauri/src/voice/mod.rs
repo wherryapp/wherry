@@ -92,6 +92,14 @@ use tauri::{AppHandle, Emitter};
 use tauri::Manager;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[cfg(desktop)]
+use crate::shell_log::device_label;
+/// The phones' release builds write no log.
+#[cfg(not(desktop))]
+fn device_label(label: &str) -> String {
+  label.to_string()
+}
+
 // Video (docs/prompts/video-next-stages-handoff.md §3): the sources, the
 // native tiles, and the commands that publish, subscribe and place them.
 // Desktop only. A phone build with the engine (`phone-media`) carries audio
@@ -1698,7 +1706,7 @@ pub async fn voice_connect(app: AppHandle, args: ConnectArgs) -> VoiceResult<Con
     devices.outputs.len()
   );
   for d in devices.inputs.iter().chain(devices.outputs.iter()) {
-    log::info!("voice:   {} = {:?}", d.device_id, d.label);
+    log::info!("voice:   {} = {:?}", d.device_id, device_label(&d.label));
   }
   let name_of = |id: &str| {
     devices
@@ -1706,7 +1714,7 @@ pub async fn voice_connect(app: AppHandle, args: ConnectArgs) -> VoiceResult<Con
       .iter()
       .chain(devices.outputs.iter())
       .find(|d| d.device_id == id)
-      .map(|d| d.label.clone())
+      .map(|d| device_label(&d.label))
       .unwrap_or_else(|| "NOT IN THE LIST".to_string())
   };
 
@@ -2042,11 +2050,22 @@ pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
   // Call details at hang-up, for the release log (shell_log.rs): read before
   // the session is taken, bounded so a stuck stats call cannot hold the
   // hang-up, and logged once the room is closed.
+  //
+  // The microphone goes silent first: the person has pressed Hang up, and up
+  // to 300 ms of stats is up to 300 ms more of them. The track is disabled
+  // rather than muted, so the reading still says what the microphone was
+  // doing and nobody is sent a mute they would see for a third of a second.
   #[cfg(desktop)]
-  let health = tokio::time::timeout(std::time::Duration::from_millis(300), voice_stats())
-    .await
-    .ok()
-    .and_then(Result::ok);
+  let health = {
+    let mic = SESSION.lock().unwrap().as_ref().and_then(|s| s.mic.clone());
+    if let Some(LocalTrack::Audio(track)) = mic.as_ref().and_then(|p| p.track()) {
+      track.rtc_track().set_enabled(false);
+    }
+    tokio::time::timeout(std::time::Duration::from_millis(300), voice_stats())
+      .await
+      .ok()
+      .and_then(Result::ok)
+  };
   let taken = {
     let mut guard = SESSION.lock().unwrap();
     let taken = guard.take();
@@ -2336,7 +2355,8 @@ pub async fn voice_set_input_device(device_id: String) -> VoiceResult<()> {
       format!("switch_recording_device: {device_id} is not an active capture device"),
     ));
   };
-  let label = found.label.clone();
+  // Only ever logged.
+  let label = device_label(&found.label);
   let id = RecordingDeviceId::from_unchecked_guid(&device_id);
   if sdk_mic_switch() {
     log::info!("voice: capture switched to {device_id} ({label}) -- WHERRY_MIC_SWITCH=sdk");
@@ -2482,7 +2502,7 @@ pub fn voice_set_output_device(device_id: String) -> VoiceResult<()> {
       format!("switch_playout_device: {device_id} is not an active playout device"),
     ));
   };
-  log::info!("voice: playout switched to {device_id} ({})", found.label);
+  log::info!("voice: playout switched to {device_id} ({})", device_label(&found.label));
   playout::apply(&audio, &device_id)
 }
 

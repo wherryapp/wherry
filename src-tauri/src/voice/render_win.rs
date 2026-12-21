@@ -390,6 +390,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     // Once the hit test stopped being answered here the activation
     // question began arriving for real -- four times in one click log --
     // and this is what keeps a picture from stealing activation.
+    //
+    // Not in a pop-out: its picture is its whole client area, so refusing
+    // there left a window behind others that only its title bar could raise.
+    // The default asks the parent, which activates.
+    WM_MOUSEACTIVATE if in_popout(hwnd) => DefWindowProcW(hwnd, msg, wparam, lparam),
     WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
     WM_PAINT => {
       let shared = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -1076,6 +1081,14 @@ struct PopoutState {
   /// `Closed` is reported once, however many `WM_CLOSE`s arrive before the
   /// owner destroys the window.
   closed: AtomicBool,
+}
+
+/// Whether a tile's parent is a pop-out's frame rather than the app window.
+unsafe fn in_popout(tile: HWND) -> bool {
+  let Ok(parent) = GetParent(tile) else { return false };
+  let mut name = [0u16; 64];
+  let len = GetClassNameW(parent, &mut name).max(0) as usize;
+  String::from_utf16_lossy(&name[..len]) == POPOUT_CLASS
 }
 
 const POPOUT_CLASS: &str = "WherryVideoPopout";

@@ -290,8 +290,12 @@ pub fn run() {
       // (shell_log.rs). The phones keep writing none.
       #[cfg(all(desktop, not(debug_assertions)))]
       {
-        app.handle().plugin(shell_log::release_plugin())?;
-        shell_log::log_launch(app.handle());
+        // A log that cannot be opened (a full disk, a folder somebody else
+        // owns) costs the log. `?` here would cost the app.
+        match app.handle().plugin(shell_log::release_plugin()) {
+          Ok(()) => shell_log::log_launch(app.handle()),
+          Err(error) => eprintln!("shell: no release log this launch: {error}"),
+        }
       }
       // The boot-time page probe (voice/mod.rs's `start_page_probe`): debug builds
       // only, desktop only, and the instrument gate 2 of the native media

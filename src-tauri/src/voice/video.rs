@@ -519,7 +519,8 @@ pub async fn voice_set_camera(_app: AppHandle, args: CameraArgs) -> VoiceResult<
       log::info!("voice: camera switch superseded while opening, device closed");
       return Ok(());
     }
-    log::info!("voice: camera unmuted on {}", args.device_id.as_deref().unwrap_or("default"));
+    // Which kind, not which: a Windows camera's id is its device path.
+    log::info!("voice: camera unmuted on {}", if args.device_id.is_some() { "a chosen camera" } else { "default" });
     return Ok(());
   }
 
@@ -703,11 +704,23 @@ pub async fn voice_set_screen(app: AppHandle, args: ScreenArgs) -> VoiceResult<(
       // Our own picker has already been dismissed by the time this is
       // called, so on Windows the wait is only ever the capturer's first
       // frame; on macOS it is the person in front of the OS sheet.
-      match first_rx.recv_timeout(std::time::Duration::from_secs(120)) {
-        Ok(size) => Ok((screen, size)),
-        Err(_) => {
-          screen.stop();
-          Err(VoiceError::new("screen_cancelled", "no screen was chosen"))
+      //
+      // Looked at four times a second rather than waited out, because the
+      // sheet is the OS's and stays up after a hang-up, a reload or a stop:
+      // what the person then chose started a capture for a call that was
+      // over, and until the two minutes ran out the next call's Share button
+      // did nothing.
+      let opened = std::time::Instant::now();
+      loop {
+        match first_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+          Ok(size) => return Ok((screen, size)),
+          Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            if opened.elapsed() < std::time::Duration::from_secs(120)
+              && !screen_superseded(session, ticket) => {}
+          Err(_) => {
+            screen.stop();
+            return Err(VoiceError::new("screen_cancelled", "no screen was chosen"));
+          }
         }
       }
     })
@@ -1344,6 +1357,13 @@ pub fn voice_popout_open(app: AppHandle, args: PopoutArgs) -> VoiceResult<Popout
     if let Some(tile) = tile {
       tile.destroy();
     }
+    return Err(VoiceError::new("not_connected", "the call ended while the window was opening"));
+  }
+  // `with_state` above makes a state where there is none, so a hang-up between
+  // `current()` and there leaves one that no teardown will visit. A session
+  // still current here has its teardown ahead of it, which takes this tile.
+  if super::session_id() != Some(session) {
+    let _ = with_live_state(session, |state| state.tiles.remove(&id)).flatten().map(|entry| entry.tile.destroy());
     return Err(VoiceError::new("not_connected", "the call ended while the window was opening"));
   }
   rebind_tiles(session, &room);

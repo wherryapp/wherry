@@ -254,7 +254,8 @@ fn name_of(audio: &PlatformAudio, id: &str) -> String {
   audio
     .playout_devices()
     .find(|device| device.id.as_str().eq_ignore_ascii_case(id))
-    .map(|device| device.name)
+    // Only ever logged.
+    .map(|device| super::device_label(&device.name))
     .unwrap_or_else(|| "NOT IN THE LIST".to_string())
 }
 

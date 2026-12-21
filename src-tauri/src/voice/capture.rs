@@ -880,7 +880,7 @@ pub mod mac {
         }
         log::info!(
           "voice: camera opened ({}), preset for {max_height}p",
-          device_id.unwrap_or("default")
+          if device_id.is_some() { "chosen" } else { "default" }
         );
         Ok(Camera {
           session: session as usize,
@@ -1450,7 +1450,8 @@ pub mod win {
     drop(current);
     // The line row D-64 reads: which branch, once per open.
     log::info!(
-      "voice: camera opened ({label}), {width}x{height} at {:.1} fps, {}",
+      "voice: camera opened ({}), {width}x{height} at {:.1} fps, {}",
+      super::super::device_label(&label),
       mode.fps,
       if converted {
         format!("{} converted to NV12 by the source reader", fourcc(&mode.subtype))
