@@ -230,6 +230,29 @@ extern "C" {
   static SCStreamFrameInfoStatus: *const c_void;
 }
 
+/// The pointee of a `CFStringRef`. A type of its own because the runtime
+/// encodes the two colour setters' argument as `^{__CFString=}`, not `@`.
+#[repr(C)]
+struct CFStringOpaque {
+  _private: [u8; 0],
+}
+
+// SAFETY: only ever behind a pointer, encoded as CoreFoundation's is.
+unsafe impl objc2::RefEncode for CFStringOpaque {
+  const ENCODING_REF: objc2::Encoding =
+    objc2::Encoding::Pointer(&objc2::Encoding::Struct("__CFString", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+  static kCGColorSpaceSRGB: *const CFStringOpaque;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+extern "C" {
+  static kCVImageBufferYCbCrMatrix_ITU_R_601_4: *const CFStringOpaque;
+}
+
 extern "C" {
   fn dispatch_queue_create(label: *const std::ffi::c_char, attr: *const c_void) -> *mut c_void;
   fn dispatch_release(object: *mut c_void);
@@ -703,6 +726,9 @@ impl Shared {
         log::warn!("voice: screen stream refused its audio output: {}", describe(error));
       }
       inner.stream = Some(stream as usize);
+      // A reference for the start below: once the lock goes, `stop` on
+      // another thread may take the stream and release the only other one.
+      let _: *mut AnyObject = msg_send![stream, retain];
       // Not held across the start: its completion takes this lock, and
       // nothing promises it is never called on this thread.
       drop(inner);
@@ -718,6 +744,7 @@ impl Shared {
         }
       });
       let _: () = msg_send![stream, startCaptureWithCompletionHandler: &*started];
+      let _: () = msg_send![stream, release];
     }
   }
 
@@ -729,6 +756,11 @@ impl Shared {
       let _: () = msg_send![config, setWidth: width as usize];
       let _: () = msg_send![config, setHeight: height as usize];
       let _: () = msg_send![config, setPixelFormat: FORMAT_420V];
+      // sRGB, and BT.601 for the YUV: what libwebrtc's capturer produced and
+      // what a decoder assumes of a stream that does not say. Unset, both
+      // follow the display, and a P3 screen's colours arrive shifted.
+      let _: () = msg_send![config, setColorSpaceName: kCGColorSpaceSRGB];
+      let _: () = msg_send![config, setColorMatrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4];
       let _: () = msg_send![config, setShowsCursor: true];
       let interval = CMTime { value: 1, timescale: self.fps.max(1) as i32, flags: 1, epoch: 0 };
       let _: () = msg_send![config, setMinimumFrameInterval: interval];
@@ -859,6 +891,10 @@ pub struct Stream {
 // messaged, and the sheet's calls go to the main thread (`on_main`).
 unsafe impl Send for Stream {}
 
+/// The sink whose share has the sheet. A share stopped late (its call ended
+/// with the sheet up) must not switch the sheet off under the next one.
+static SHEET_OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn picker() -> *mut AnyObject {
   // SAFETY: a class property on a class `available()` found.
   unsafe { msg_send![class!(SCContentSharingPicker), sharedPicker] }
@@ -900,6 +936,7 @@ impl Stream {
     // SAFETY: NSObject's designated initialiser.
     let sink: Retained<ScreenSink> = unsafe { msg_send![super(sink), init] };
     let sink = Retained::into_raw(sink) as usize;
+    SHEET_OWNER.store(sink, Ordering::SeqCst);
     on_main(move || {
       // SAFETY: the shared picker, a sink we retain for the share's life,
       // and the sheet's documented calls, on the main thread.
@@ -974,7 +1011,9 @@ impl Stream {
       unsafe {
         let picker = picker();
         let _: () = msg_send![picker, removeObserver: &*(sink as *mut ScreenSink)];
-        let _: () = msg_send![picker, setActive: false];
+        if SHEET_OWNER.compare_exchange(sink, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+          let _: () = msg_send![picker, setActive: false];
+        }
       }
     });
     // SAFETY: our reference from `start`; the stream has let go of its own.
@@ -1065,6 +1104,10 @@ mod tests {
     config.verify_sel::<(usize,), ()>(sel!(setWidth:)).unwrap();
     config.verify_sel::<(usize,), ()>(sel!(setHeight:)).unwrap();
     config.verify_sel::<(u32,), ()>(sel!(setPixelFormat:)).unwrap();
+    config.verify_sel::<(*const CFStringOpaque,), ()>(sel!(setColorSpaceName:)).unwrap();
+    config.verify_sel::<(*const CFStringOpaque,), ()>(sel!(setColorMatrix:)).unwrap();
+    // SAFETY: framework constants, only compared.
+    assert!(unsafe { !kCGColorSpaceSRGB.is_null() && !kCVImageBufferYCbCrMatrix_ITU_R_601_4.is_null() });
     config.verify_sel::<(Bool,), ()>(sel!(setShowsCursor:)).unwrap();
     config.verify_sel::<(CMTime,), ()>(sel!(setMinimumFrameInterval:)).unwrap();
     config.verify_sel::<(isize,), ()>(sel!(setQueueDepth:)).unwrap();
