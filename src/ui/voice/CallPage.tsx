@@ -31,7 +31,7 @@
 // (strip-order.ts), so it survives closing and reopening this page during
 // the call and is gone with it.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { useBackLayer, useOverlayDepth } from "../back";
 import {
   Button,
@@ -56,6 +56,7 @@ import { useVoicePrefs } from "../../voice/hooks";
 import { saveVoicePrefs } from "../../voice/prefs";
 import { VideoTile, type TileAction, type TileDragLook } from "./VideoTile";
 import { StripDivider } from "./StripDivider";
+import { screenToStage } from "./auto-stage";
 import { useStripOrder } from "./strip-order";
 import { useTileDrag } from "./useTileDrag";
 import { Segmented } from "./ScreenQuality";
@@ -452,29 +453,25 @@ export function CallPage({
           ? "holding"
           : null;
 
-  // Auto-stage the first screen that arrives, once per screen. A ref rather
-  // than state: this must not re-run when the stage changes, or unpinning a
-  // screen would immediately re-stage it.
-  const autoPinned = useRef<string | null>(null);
+  // Auto-stage the first screen that arrives, once per share and per call,
+  // whatever this page does meanwhile (auto-stage.ts).
+  const callId = state.call?.id ?? null;
   useEffect(() => {
-    const screen = state.participants.find((participant) => participant.screen);
-    if (!screen) {
-      autoPinned.current = null;
-      return;
-    }
-    if (autoPinned.current === screen.identity) return;
-    autoPinned.current = screen.identity;
-    voice.stage(`${screen.identity}/screen`);
-  }, [state.participants]);
+    const identity = screenToStage(callId, state.participants);
+    if (identity !== null) voice.stage(`${identity}/screen`);
+  }, [callId, state.participants]);
 
   // One entry, either mechanism: the browser's window on the webview
   // engine, the shell's own on the native one (pip.ts decides which).
   const pip = state.capabilities.pictureInPicture || state.capabilities.popOut;
+  const inGrid = layout.mode === "grid";
   // One tile's props, wherever the layout puts it. `key` is React's, not a
   // prop: spreading a Tile whole would set it twice.
   const tileProps = (tile: Tile) => {
     const onPip =
-      pip && !tile.self
+      // A paused camera has no picture to pop out, and PipHost would close
+      // the window as it opened.
+      pip && !tile.self && !tile.paused
         ? () =>
             void openPictureInPicture({
               identity: tile.identity,
@@ -519,8 +516,13 @@ export function CallPage({
     return {
       ...withoutKey(tile),
       above,
-      pinned: state.staged === tile.key,
-      onPin: () => voice.stage(state.staged === tile.key ? null : tile.key),
+      // A grid has no stage, so nothing is pinned in one, and pinning there
+      // means what the menu's "Show on stage" does.
+      pinned: !inGrid && state.staged === tile.key,
+      onPin: () => {
+        if (inGrid) showOnStage(tile.key);
+        else voice.stage(state.staged === tile.key ? null : tile.key);
+      },
       onPip,
       actions,
       dragHandle: draggable ? tileDrag.handle(tile.key) : undefined,

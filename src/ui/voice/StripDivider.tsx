@@ -11,7 +11,7 @@
 // scale does not touch them, as with every gesture here. One unconditional
 // class list: pointer-events is never decided here (CLAUDE.md).
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   STRIP_SIZE_DEFAULT,
   STRIP_SIZE_MAX,
@@ -62,6 +62,18 @@ export function StripDivider({
     document.body.style.cursor = "";
     onDragging?.(false);
   };
+
+  // The strip can go mid-drag (the last other tile left, the call page
+  // closed), and an unmounted element gets no pointerup or lost capture:
+  // without this the whole app keeps the resize cursor and the page keeps
+  // the abandoned size.
+  const abandon = useRef<() => void>(() => {});
+  abandon.current = () => {
+    if (!drag.current) return;
+    end();
+    onLive(null);
+  };
+  useEffect(() => () => abandon.current(), []);
 
   return (
     <div

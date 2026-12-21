@@ -79,6 +79,9 @@ export function ScreenQualityRows({
   if (!choices) return null;
   const { heights, fps, selected } = choices;
   if (heights.length < 2 && fps.length < 2) return null;
+  // Each row changes its own half of the *stored* choice, not of `selected`,
+  // which is that choice lowered to this call's grant: spreading it saved the
+  // other half lowered too, for every later call.
   return (
     <div>
       {heights.length >= 2 && (
@@ -87,7 +90,7 @@ export function ScreenQualityRows({
           options={heights}
           value={selected.maxHeight}
           format={(height) => `${height}p`}
-          onChange={(maxHeight) => onChange({ ...selected, maxHeight })}
+          onChange={(maxHeight) => onChange({ ...value, maxHeight })}
         />
       )}
       {fps.length >= 2 && (
@@ -96,7 +99,7 @@ export function ScreenQualityRows({
           options={fps}
           value={selected.maxFps}
           format={(rate) => `${rate} fps`}
-          onChange={(maxFps) => onChange({ ...selected, maxFps })}
+          onChange={(maxFps) => onChange({ ...value, maxFps })}
         />
       )}
     </div>

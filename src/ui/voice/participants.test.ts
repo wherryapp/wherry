@@ -24,7 +24,7 @@ test("alone: just you, labelled", () => {
   assert.equal(rows[0]?.micMuted, true);
 });
 
-test("you first, then speaking or sharing, then alphabetical", () => {
+test("you first, then sharing, then alphabetical; speaking moves nobody", () => {
   const rows = participantRows(me, [
     person("Zed"),
     person("Bea"),
@@ -33,7 +33,7 @@ test("you first, then speaking or sharing, then alphabetical", () => {
   ]);
   assert.deepEqual(
     rows.map((r) => r.name),
-    ["Me (you)", "Cy", "Yan", "Bea", "Zed"],
+    ["Me (you)", "Cy", "Bea", "Yan", "Zed"],
   );
 });
 

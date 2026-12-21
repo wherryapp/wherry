@@ -34,7 +34,12 @@ export type SelfInput = {
   sharing: boolean;
 };
 
-/** You first (labelled), then speaking or sharing, then alphabetical. */
+/**
+ * You first (labelled), then whoever is sharing, then alphabetical. Speaking
+ * is shown and never sorted on: it flips several times a second in a
+ * conversation, and a row that moves takes the volume slider being dragged
+ * in it out from under the pointer.
+ */
 export function participantRows(self: SelfInput, others: readonly ParticipantInput[]): ParticipantRow[] {
   const rest: ParticipantRow[] = others.map((p) => ({
     key: p.identity,
@@ -47,7 +52,7 @@ export function participantRows(self: SelfInput, others: readonly ParticipantInp
     sharing: p.screen,
     volume: p.volume,
   }));
-  const active = (row: ParticipantRow): number => (row.speaking || row.sharing ? 0 : 1);
+  const active = (row: ParticipantRow): number => (row.sharing ? 0 : 1);
   rest.sort(
     (a, b) =>
       active(a) - active(b) ||

@@ -877,8 +877,9 @@ export function Chat({
           onClose={closeProfile}
           onOpenConversation={(id) => {
             closeProfile();
-            // Whatever panel the card was opened over, the conversation is
-            // the destination now.
+            // Whatever panel the card was opened over -- the call page
+            // included -- the conversation is the destination now.
+            setCallPageOpen(false);
             setFriendsOpen(false);
             setGroupDetailsFor(null);
             setHubDetailsFor(null);
@@ -887,6 +888,7 @@ export function Chat({
           }}
           onOpenSettings={() => {
             closeProfile();
+            setCallPageOpen(false);
             setSettingsOpen(true);
           }}
         />

@@ -152,13 +152,18 @@ export async function openPictureInPicture(target: PipTarget): Promise<void> {
         ? pipWindow
         : await element.requestPictureInPicture();
     pipWindow = window;
-    // Swapped or closed while waiting: the newer call owns the window.
-    if (current !== target) return;
+    // Swapped while waiting: the newer call owns the window. Closed while
+    // waiting: nobody does, and the window that has just opened is empty.
+    if (current !== target) {
+      if (current === null) closePictureInPicture();
+      return;
+    }
     followWindow(element, window, target);
   } catch {
     // Refused (no gesture left, no frame yet, the browser said no): nothing
-    // is shown, so nothing may stay held.
-    releasePictureInPicture();
+    // is shown, so nothing may stay held -- unless a newer call has taken
+    // over, whose track this would drop.
+    if (current === target) releasePictureInPicture();
   }
 }
 

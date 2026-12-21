@@ -28,6 +28,7 @@
 
 import { useEffect, useRef } from "react";
 import { useVoice } from "../../voice/hooks";
+import { pipVerdict } from "./pip-rules";
 import {
   closePictureInPicture,
   releasePictureInPicture,
@@ -56,18 +57,41 @@ export function PipHost() {
     };
   }, []);
 
-  // The track went, or the call did: the window has nothing left to show.
+  // When the last reconnect finished, for the grace below.
+  const reconnectedAt = useRef<number | null>(null);
+  const lastPhase = useRef(state.phase);
+  useEffect(() => {
+    if (lastPhase.current === "reconnecting" && state.phase === "connected") {
+      reconnectedAt.current = Date.now();
+    }
+    lastPhase.current = state.phase;
+  }, [state.phase]);
+
+  // The track went, or the call did: the window has nothing left to show. A
+  // dropped connection is neither (pip-rules.ts).
   useEffect(() => {
     if (!target) return;
     const participant = state.participants.find((p) => p.identity === target.identity);
     // A camera turned off stays published, muted: nothing more is coming,
     // so it counts as gone, as a stopped share does.
     const live =
-      state.phase === "connected" &&
       participant !== undefined &&
       participant[target.source] &&
       !(target.source === "camera" && participant.cameraMuted);
-    if (!live) closePictureInPicture();
+    const verdict = pipVerdict({
+      phase: state.phase,
+      live,
+      now: Date.now(),
+      reconnectedAt: reconnectedAt.current,
+    });
+    if (verdict === "keep") return;
+    if (verdict === "close") {
+      closePictureInPicture();
+      return;
+    }
+    // Anything arriving meanwhile re-runs this effect and drops the timer.
+    const timer = setTimeout(closePictureInPicture, verdict.recheckIn);
+    return () => clearTimeout(timer);
   }, [target, state.phase, state.participants]);
 
   return (
