@@ -404,6 +404,7 @@ fn set_window_occlusion_detection(window: &tauri::WebviewWindow, enabled: bool) 
 /// The page asks to stay scheduled while its window is occluded (`true`) or
 /// to be treated like any other hidden view again (`false`). A no-op off
 /// macOS: Windows and Linux do not suspend a hidden webview's process.
+#[cfg(desktop)]
 #[tauri::command]
 #[allow(unused_variables)]
 fn shell_keep_page_visible(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
