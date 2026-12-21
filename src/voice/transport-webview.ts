@@ -196,7 +196,10 @@ function screenVideoEncodingFor(
   ceiling: { maxHeight: number; maxFps: number } | null,
 ): VideoEncoding | undefined {
   if (!ceiling) return undefined;
-  return screenEncodingFor(ceiling);
+  // `medium` is what the SDK's own share presets carry and the table does not:
+  // without it the sender is `low`, level with the camera, and on a tight
+  // uplink the text being shared gets no preference over a face.
+  return { ...screenEncodingFor(ceiling), priority: "medium" };
 }
 
 function qualityOf(quality: ConnectionQuality): VoiceQuality {
@@ -212,6 +215,24 @@ function qualityOf(quality: ConnectionQuality): VoiceQuality {
     default:
       return "unknown";
   }
+}
+
+/**
+ * Tells the SDK that nobody is watching a track no tile has taken.
+ *
+ * A subscribed track starts out *visible*, and `adaptiveStream` only thinks
+ * again when an element is attached or detached. So with the call page closed
+ * (or a preview that draws one source of three) a new camera or share streamed
+ * at full size for the whole call with nothing showing it: `off` no longer
+ * unsubscribes (transport-rules.ts's `webviewVideoSubscription`) and relies on
+ * that second thought. Attaching and detaching an element nobody sees is what
+ * prompts it; the first real tile to attach turns the picture back on.
+ */
+function pauseUnwatched(track: RemoteVideoTrack): void {
+  if (track.attachedElements.length > 0) return;
+  const element = document.createElement("video");
+  track.attach(element);
+  track.detach(element);
 }
 
 export class WebviewTransport implements VoiceTransport {
@@ -260,7 +281,12 @@ export class WebviewTransport implements VoiceTransport {
       // turns "nobody asked for the top layer" into "the sender stops
       // encoding it" -- which is the whole enforcement of
       // topLayerCallSize, at no cost to the publisher.
-      adaptiveStream: true,
+      //
+      // `pixelDensity: "screen"` because the page picks its layer in device
+      // pixels (ui/voice/tile-size.ts) and the SDK's default counts CSS ones
+      // up to a 2x display, then lowers our request to match: a 640x360 tile
+      // on a Retina Mac asked for the top layer and was sent 360p.
+      adaptiveStream: { pixelDensity: "screen" },
       dynacast: true,
       audioCaptureDefaults: {
         echoCancellation: options.processing.echoCancellation,
@@ -541,7 +567,7 @@ export class WebviewTransport implements VoiceTransport {
           red: audioPublish.red,
           forceStereo: audioPublish.forceStereo,
           audioPreset: { maxBitrate: audioPublish.maxBitrate },
-          ...(ceiling ? { screenShareEncoding: screenEncodingFor(ceiling) } : {}),
+          ...(ceiling ? { screenShareEncoding: screenVideoEncodingFor(ceiling) } : {}),
         },
       );
     } catch (error) {
@@ -905,6 +931,7 @@ export class WebviewTransport implements VoiceTransport {
         if (track.kind !== Track.Kind.Audio) {
           // The track a tile has been waiting for since it mounted.
           this.#reattachAll();
+          pauseUnwatched(track as RemoteVideoTrack);
           ev().videoChanged?.();
           return;
         }

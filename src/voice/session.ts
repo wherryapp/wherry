@@ -745,10 +745,12 @@ class VoiceSession {
     this.#screenPending = settled;
     try {
       await request;
-      if (ticket !== this.#screenAsked) return;
+      // Nor does an answer from a call that has since been hung up say
+      // anything about the one on the screen now.
+      if (ticket !== this.#screenAsked || this.#transport !== transport) return;
       this.#set({ screen: { on }, error: null });
     } catch (error) {
-      if (ticket !== this.#screenAsked) return;
+      if (ticket !== this.#screenAsked || this.#transport !== transport) return;
       // A cancelled picker is not a failure worth a red line, but it is
       // the same DOMException a refusal raises, so the message covers
       // both and the state goes back to off either way.
