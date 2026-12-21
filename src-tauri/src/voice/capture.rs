@@ -54,7 +54,7 @@ use super::VoiceError;
 /// and the SDK's `VideoFrameBufferType` lacks libwebrtc's I210 and I410, so it
 /// numbers NV12 6 where libwebrtc says 8. `new_video_frame_buffer` then hits
 /// `unreachable!()` inside a C++ callback, which aborts the process: the app
-/// vanished the moment a real camera met its own preview (rows D-122, D-123).
+/// vanished the moment a real camera met its own preview (row D-123).
 /// The synthetic sweep is I420, which is why no earlier row saw it.
 pub(super) fn send_nv12(source: &NativeVideoSource, buffer: &NV12Buffer) {
   send_i420(source, &buffer.to_i420());
