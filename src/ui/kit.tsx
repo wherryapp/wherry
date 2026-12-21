@@ -28,6 +28,7 @@ import {
   type ReactNode,
 } from "react";
 import { useBackLayer } from "./back";
+import { POPOVER_MARGIN_PX, popoverSide, type PopoverSide } from "./popover-place";
 import { useIsDesktop } from "./viewport";
 
 function cx(...parts: (string | false | null | undefined)[]): string {
@@ -1123,9 +1124,6 @@ export function PanelSection({
 // Layered surfaces
 // ---------------------------------------------------------------------------
 
-/** How far a desktop card sits from its anchor, and from the viewport edge. */
-const POPOVER_GAP_PX = 6;
-const POPOVER_MARGIN_PX = 8;
 /** The card's width on a desktop, in rem: `w-72` is 18rem. Measured rather
  *  than hard-coded at 288, because the root font size is a user setting now
  *  (ui/text-scale.ts) and a clamp computed against the wrong width puts a
@@ -1183,7 +1181,7 @@ export function Popover({
 }) {
   const desktop = useIsDesktop();
   const card = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const [position, setPosition] = useState<{ left: number; at: PopoverSide } | null>(null);
 
   // Back dismisses the card rather than the app, which on a phone -- where
   // this is a bottom sheet -- is the gesture people reach for first. Escape
@@ -1191,7 +1189,8 @@ export function Popover({
   useBackLayer(true, onClose);
 
   // Placement from the anchor's live rectangle, re-read on resize. Below
-  // the anchor, its right edge aligned to the anchor's when the anchor is
+  // the anchor, or above it where a trigger low in the window leaves no room
+  // (popover-place.ts), its right edge aligned to the anchor's when the anchor is
   // in the right half (the header avatar), its left edge otherwise (a
   // sender label), clamped inside the viewport either way.
   useLayoutEffect(() => {
@@ -1213,8 +1212,7 @@ export function Popover({
         Math.max(rawLeft, POPOVER_MARGIN_PX),
         viewportWidth - width - POPOVER_MARGIN_PX,
       );
-      const top = rect ? rect.bottom + POPOVER_GAP_PX : POPOVER_MARGIN_PX;
-      setPosition({ top, left });
+      setPosition({ left, at: popoverSide(rect ?? null, window.innerHeight) });
     };
     place();
     window.addEventListener("resize", place);
@@ -1232,9 +1230,11 @@ export function Popover({
     // Rendered invisibly until placed, so the first frame is never at 0,0.
     const style = position
       ? {
-          top: position.top,
           left: position.left,
-          maxHeight: `calc(100vh - ${position.top + POPOVER_MARGIN_PX}px)`,
+          maxHeight: position.at.maxHeight,
+          ...(position.at.side === "below"
+            ? { top: position.at.top }
+            : { bottom: position.at.bottom }),
         }
       : { visibility: "hidden" as const };
     return (
