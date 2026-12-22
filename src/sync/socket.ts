@@ -275,6 +275,10 @@ export class SocketManager {
         // its 401 stops the engine and signs the user out; the socket only
         // steps aside.
         this.stop();
+        // But asks it to look now. The engine is usually parked in a 30s wait
+        // that trusted this socket, and for that long a device somebody had
+        // just revoked went on showing the account, its call included.
+        if (event.code === CLOSE_UNAUTHORIZED) this.#options.notify();
         return;
       }
 

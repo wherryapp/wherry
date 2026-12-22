@@ -152,6 +152,18 @@ test("4401 and 4403 are terminal: no reconnect", async () => {
   }
 });
 
+test("a 4401 has the engine look at once, a 4403 has nothing to look for", async () => {
+  for (const [code, wakes] of [[4401, 1], [4403, 0]] as const) {
+    const h = harness();
+    h.manager.start();
+    h.sockets[0]!.fire("open", {});
+    const before = h.notified();
+    h.sockets[0]!.fire("close", { code });
+    assert.equal(h.notified() - before, wakes, `code ${code}`);
+    h.manager.stop();
+  }
+});
+
 test("stop closes the socket and stops reconnects", async () => {
   const { manager, sockets } = harness();
   manager.start();
