@@ -75,6 +75,7 @@ import {
   loadAccountKeypair,
   loadGroup,
   loadHistoryKey,
+  loadSupersededHistoryKey,
   loadMlsIdentity,
   saveGroup,
   saveKeyPackages,
@@ -764,7 +765,17 @@ export class MlsE2EProvider implements E2EProvider {
             `for this conversation`,
         );
       }
-      return await openWithHistoryKey(key, input.payload);
+      try {
+        return await openWithHistoryKey(key, input.payload);
+      } catch (error) {
+        // Sealed by this device while it held a key that had lost its race.
+        const own = await loadSupersededHistoryKey(
+          input.conversationId,
+          input.keyGeneration,
+        );
+        if (!own) throw error;
+        return await openWithHistoryKey(own, input.payload);
+      }
     }
     if (input.protocolVersion !== PROTOCOL_MLS) {
       throw new E2EError(

@@ -46,6 +46,8 @@ const MLS_KEY_PACKAGES = "mlsKeyPackages";
 const ACCOUNT_PRIVATE_KEY = "accountPrivateKey";
 const ACCOUNT_PUBLIC_KEY = "accountPublicKey";
 const MLS_IDENTITY = "mlsIdentity";
+const HISTORY_KEYS_CHECKED = "historyKeysChecked";
+const SUPERSEDED_PREFIX = "supersededHistoryKey:";
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -335,6 +337,64 @@ export async function listHistoryKeyIds(): Promise<
   });
 }
 
+/** Every (conversation, generation) whose cached key has been compared with
+ *  the server's copy, as `historyKeyId` strings. See `ingestWrappedKeys`. */
+export async function loadCheckedHistoryKeys(): Promise<Set<string>> {
+  const database = await db();
+  const ids = (await database.get(SECRETS, HISTORY_KEYS_CHECKED)) as string[] | undefined;
+  return new Set(ids ?? []);
+}
+
+export async function saveCheckedHistoryKeys(ids: ReadonlySet<string>): Promise<void> {
+  const database = await db();
+  await database.put(SECRETS, [...ids], HISTORY_KEYS_CHECKED);
+}
+
+/**
+ * Puts the conversation's real key in place of one this device minted and
+ * nobody else has, and keeps the old one: this device sealed messages under
+ * it, and it is the only thing anywhere that opens those archive rows. One
+ * transaction, so there is no moment at which it is in neither place.
+ *
+ * In the `secrets` store under its own name rather than a new object store:
+ * no version bump, so an older build of the app opens this database as before.
+ */
+export async function replaceHistoryKey(
+  conversationId: string,
+  generation: number,
+  key: Uint8Array,
+): Promise<void> {
+  const database = await db();
+  const tx = database.transaction([HISTORY_KEYS, SECRETS], "readwrite");
+  const keys = tx.objectStore(HISTORY_KEYS);
+  const secrets = tx.objectStore(SECRETS);
+  const old = (await keys.get([conversationId, generation])) as Uint8Array | undefined;
+  if (old) {
+    const name = SUPERSEDED_PREFIX + historyKeyId(conversationId, generation);
+    // Never over one already kept: the first is the one that sealed rows.
+    if ((await secrets.get(name)) === undefined) await secrets.put(old, name);
+  }
+  await keys.put(key, [conversationId, generation]);
+  await tx.done;
+}
+
+/** The key this device used for a generation before learning the real one. */
+export async function loadSupersededHistoryKey(
+  conversationId: string,
+  generation: number,
+): Promise<Uint8Array | null> {
+  const database = await db();
+  const key = (await database.get(
+    SECRETS,
+    SUPERSEDED_PREFIX + historyKeyId(conversationId, generation),
+  )) as Uint8Array | undefined;
+  return key ?? null;
+}
+
+export function historyKeyId(conversationId: string, generation: number): string {
+  return `${conversationId}:${generation}`;
+}
+
 /**
  * Explicit-logout hygiene, beside clearAccountKeypair and for the same
  * reason: the next person to sign in on this browser must not inherit keys
@@ -343,7 +403,14 @@ export async function listHistoryKeyIds(): Promise<
  */
 export async function clearHistoryKeys(): Promise<void> {
   const database = await db();
-  await database.clear(HISTORY_KEYS);
+  const tx = database.transaction([HISTORY_KEYS, SECRETS], "readwrite");
+  await tx.objectStore(HISTORY_KEYS).clear();
+  const secrets = tx.objectStore(SECRETS);
+  await secrets.delete(HISTORY_KEYS_CHECKED);
+  await secrets.delete(
+    IDBKeyRange.bound(SUPERSEDED_PREFIX, `${SUPERSEDED_PREFIX}\uffff`),
+  );
+  await tx.done;
 }
 
 /**

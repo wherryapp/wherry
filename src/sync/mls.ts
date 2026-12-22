@@ -110,6 +110,17 @@ export class MlsSync {
    */
   #notedCommits = new Set<string>();
 
+  /** A rotation lost its race; see `takeKeysBehind`. */
+  #keysBehind = false;
+
+  /** Whether the server holds a history key this device has just been told
+   *  won over its own, asked once per pass by the engine. */
+  takeKeysBehind(): boolean {
+    const behind = this.#keysBehind;
+    this.#keysBehind = false;
+    return behind;
+  }
+
   /** Forces the next tick to run the full sweep. */
   invalidate(): void {
     this.#lastReconcile = 0;
@@ -125,6 +136,7 @@ export class MlsSync {
    */
   reset(): void {
     this.#lastReconcile = 0;
+    this.#keysBehind = false;
     this.#keyPackagesCheckedAt = 0;
     this.#reconcileCooldownUntil.clear();
     this.#welcomeFailures.clear();
@@ -645,6 +657,9 @@ export class MlsSync {
       });
     } catch (error) {
       if (error instanceof ApiError && error.code === "GENERATION_CONFLICT") {
+        // Somebody else's key won. Without it nothing here can be sealed, so
+        // it is fetched on this pass, not at the next 30-second refresh.
+        this.#keysBehind = true;
         return;
       }
       throw error;

@@ -978,7 +978,7 @@ export class SyncEngine {
         // Keys before the flush and the drain: a send needs the current
         // generation to seal, and a freshly delivered v3 row needs its
         // generation to open.
-        await this.#refreshHistoryKeys(signal);
+        await this.#refreshHistoryKeys(signal, mlsSync.takeKeysBehind());
 
         await this.#flushOutbox(signal);
         await this.#drainInbox(signal);

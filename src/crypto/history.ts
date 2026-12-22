@@ -20,11 +20,16 @@ import {
   KeysError,
 } from "./keys.js";
 import {
+  historyKeyId,
   listHistoryKeyIds,
   loadAccountKeypair,
+  loadCheckedHistoryKeys,
   loadHistoryKey,
+  replaceHistoryKey,
+  saveCheckedHistoryKeys,
   saveHistoryKey,
 } from "./db.js";
+import { planIngest, sameKey } from "./history-rules.js";
 
 export type WrappedHistoryKey = {
   conversationId: string;
@@ -44,6 +49,14 @@ export type WrappedForUser = { userId: string; wrappedKey: Uint8Array };
  * Unwraps and caches every wrapped key not already held, returning the
  * newly-seen (conversation, generation) pairs.
  *
+ * A key already held is compared with the server's copy once. They differ
+ * when this device minted a rotation that lost its race and was told it had
+ * won (servers before 2026-12-22, `classifyKeyPost`): it then sealed every
+ * message it sent there under a key nobody else has. The server's copy is
+ * the one every other member got, so it takes over, the old one is kept
+ * (`replaceHistoryKey`), and the pair is returned as newly seen, because the
+ * other members' rows this device could not open now do.
+ *
  * That return value is load-bearing: a generation this device has never
  * held is the trigger for the engine's generation walk -- historical
  * messages produce no envelope, so nothing else will ever pull them.
@@ -62,14 +75,16 @@ export async function ingestWrappedKeys(
   if (!keypair) return [];
 
   const held = new Set(
-    (await listHistoryKeyIds()).map(
-      (id) => `${id.conversationId}:${id.generation}`,
+    (await listHistoryKeyIds()).map((id) =>
+      historyKeyId(id.conversationId, id.generation),
     ),
   );
+  const checked = await loadCheckedHistoryKeys();
+  const before = checked.size;
 
   const fresh: { conversationId: string; generation: number }[] = [];
-  for (const entry of entries) {
-    if (held.has(`${entry.conversationId}:${entry.generation}`)) continue;
+  for (const entry of planIngest(entries, held, checked)) {
+    const id = historyKeyId(entry.conversationId, entry.generation);
     try {
       const key = await openArchive(keypair.privateKey, entry.wrappedKey);
       // A member can wrap anything; only a 32-byte key is a history key.
@@ -80,12 +95,26 @@ export async function ingestWrappedKeys(
           `Unwrapped history key is ${key.length} bytes, not ${HISTORY_KEY_BYTES}`,
         );
       }
-      await saveHistoryKey(entry.conversationId, entry.generation, key);
+      checked.add(id);
+      if (held.has(id)) {
+        const mine = await loadHistoryKey(entry.conversationId, entry.generation);
+        if (mine && sameKey(mine, key)) continue;
+        console.warn(
+          "history key replaced: this device held one nobody else has",
+          entry.conversationId,
+          entry.generation,
+        );
+        await replaceHistoryKey(entry.conversationId, entry.generation, key);
+      } else {
+        await saveHistoryKey(entry.conversationId, entry.generation, key);
+      }
       fresh.push({
         conversationId: entry.conversationId,
         generation: entry.generation,
       });
     } catch (error) {
+      // One corrupt row: said once, not unwrapped again on every refresh.
+      if (held.has(id)) checked.add(id);
       if (error instanceof KeysError) {
         console.warn(
           "history key could not be unwrapped",
@@ -98,6 +127,8 @@ export async function ingestWrappedKeys(
       throw error;
     }
   }
+  // Last, so an interrupted pass checks again rather than never.
+  if (checked.size !== before) await saveCheckedHistoryKeys(checked);
   return fresh;
 }
 
