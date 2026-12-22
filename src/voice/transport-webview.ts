@@ -59,6 +59,7 @@ import {
   volumeKey,
   webviewVideoSubscription,
   type ScreenQuality,
+  screenLive,
 } from "./transport-rules";
 import type {
   FrameTransformKind,
@@ -686,7 +687,7 @@ export class WebviewTransport implements VoiceTransport {
         screenAudio: shareSound !== undefined && !shareSound.isMuted,
         audioLevel: participant.audioLevel,
         camera: participant.getTrackPublication(Track.Source.Camera) !== undefined,
-        screen: participant.getTrackPublication(Track.Source.ScreenShare) !== undefined,
+        screen: screenLive(participant.getTrackPublication(Track.Source.ScreenShare)),
         cameraMuted: participant.getTrackPublication(Track.Source.Camera)?.isMuted ?? false,
       });
     }
@@ -702,8 +703,7 @@ export class WebviewTransport implements VoiceTransport {
       micOpen: mic !== undefined && !mic.isMuted,
       // A camera turned off is a muted publication (see TransportParticipant).
       camera: camera !== undefined && !camera.isMuted,
-      // A screen is unpublished when it stops, never muted.
-      screen: local.getTrackPublication(Track.Source.ScreenShare) !== undefined,
+      screen: screenLive(local.getTrackPublication(Track.Source.ScreenShare)),
     };
   }
 

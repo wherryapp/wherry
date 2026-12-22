@@ -994,3 +994,15 @@ export function webviewVideoSubscription(
   if (quality === "off") return { subscribe: false, layer: null };
   return { subscribe: !isDesired, layer: quality };
 }
+
+/**
+ * Whether a screen is being shared, from its publication. A share that its
+ * owner stops is unpublished; nobody mutes one. So a *muted* one was stopped
+ * by the server -- a moderator's Stop video, or a share over the grant -- and
+ * is over for everybody: no frames are coming. Read as live, the sharer's
+ * button said "Stop sharing" over a share nobody received and everyone else
+ * kept its black tile (rows W-98, W-100d, 2026-12-22).
+ */
+export function screenLive(publication: { isMuted: boolean } | undefined): boolean {
+  return publication !== undefined && !publication.isMuted;
+}

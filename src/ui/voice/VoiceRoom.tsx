@@ -10,6 +10,7 @@ import { UserAvatar } from "../UserAvatar";
 import { classLabel, isServerReadable } from "../hub-class";
 import { mediaSupported } from "../../voice/devices";
 import { useVoice } from "../../voice/hooks";
+import { hasLiveVideo } from "../../voice/rules";
 import { voice } from "../../voice/session";
 
 export function VoiceRoom({
@@ -139,7 +140,7 @@ export function VoiceRoom({
                     {/* Only where there is video to stop: a control that is
                         always there and usually does nothing reads as broken,
                         and the roster already knows. */}
-                    {(live.get(userId)?.camera || live.get(userId)?.screen) && (
+                    {hasLiveVideo(live.get(userId)) && (
                       <button
                         onClick={() => void moderate(userId, "stop_video")}
                         disabled={busyUser === userId}

@@ -1455,14 +1455,17 @@ pub fn on_video_event(app: &AppHandle, session: u64, room: &Room) {
 
 /// What this device is sending, for `voice_current` and `Event::Local`: a
 /// camera that is capturing and unmuted (a camera turned off, or stopped by a
-/// moderator, is neither), and a published screen.
+/// moderator, is neither), and a published screen the SFU has not muted.
+/// Nothing here mutes a share, so a muted one was stopped by a moderator or
+/// for being over the grant: the page reads it as ended and sends the stop
+/// that closes the capture and its sound (`session.ts`'s `#releaseScreen`).
 pub fn local_video(session: u64) -> (bool, bool) {
   with_live_state(session, |state| {
     let camera = state
       .camera
       .as_ref()
       .is_some_and(|c| c.capture.is_some() && !c.publication.is_muted());
-    (camera, state.screen.is_some())
+    (camera, state.screen.as_ref().is_some_and(|s| !s.publication.is_muted()))
   })
   .unwrap_or((false, false))
 }

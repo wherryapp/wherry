@@ -10,6 +10,7 @@ import {
   callerIsRinging,
   callKeyContext,
   cameraOnVisibility,
+  hasLiveVideo,
   localMediaPatch,
   grantLine,
   echoLine,
@@ -977,4 +978,13 @@ test("ratesLine words the device's rates and flags a mismatch", () => {
     "microphone 48 kHz · call player 44.1 kHz · sounds 44.1 kHz -- they differ",
   );
   assert.equal(ratesLine({ mic: 0, playback: 24000, sounds: null }), "call player 24 kHz");
+});
+
+test("hasLiveVideo: a camera turned off is not video, and a share is", () => {
+  const person = { camera: false, cameraMuted: false, screen: false };
+  assert.equal(hasLiveVideo(undefined), false);
+  assert.equal(hasLiveVideo(person), false);
+  assert.equal(hasLiveVideo({ ...person, camera: true }), true);
+  assert.equal(hasLiveVideo({ ...person, camera: true, cameraMuted: true }), false);
+  assert.equal(hasLiveVideo({ camera: true, cameraMuted: true, screen: true }), true);
 });

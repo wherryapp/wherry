@@ -44,6 +44,7 @@ import {
   userIdFromMetadata,
   videoCodecFor,
   videoOptionsFor,
+  screenLive,
 } from "./transport-rules";
 
 describe("userIdFromMetadata", () => {
@@ -921,5 +922,13 @@ describe("webviewVideoSubscription", () => {
   it("subscribes only a publication that is not already wanted", () => {
     assert.deepEqual(webviewVideoSubscription("low", true), { subscribe: false, layer: "low" });
     assert.deepEqual(webviewVideoSubscription("high", false), { subscribe: true, layer: "high" });
+  });
+});
+
+describe("screenLive", () => {
+  it("is a published share the server has not muted", () => {
+    assert.equal(screenLive(undefined), false);
+    assert.equal(screenLive({ isMuted: false }), true);
+    assert.equal(screenLive({ isMuted: true }), false);
   });
 });

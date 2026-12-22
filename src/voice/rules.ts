@@ -860,6 +860,14 @@ export function localMediaPatch(input: {
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
+/** Whether somebody in the room is sending any picture. A camera that is off
+ *  stays published, muted, so "has a camera" is not "is on camera". */
+export function hasLiveVideo(
+  person: { camera: boolean; cameraMuted: boolean; screen: boolean } | undefined,
+): boolean {
+  return person !== undefined && ((person.camera && !person.cameraMuted) || person.screen);
+}
+
 /**
  * The camera a flip moves to: the one after the camera in use, wrapping.
  *

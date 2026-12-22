@@ -1012,6 +1012,17 @@ fn has_video_source(participant: &RemoteParticipant, source: TrackSource) -> boo
     .any(|publication| publication.kind() == TrackKind::Video && publication.source() == source)
 }
 
+/// Whether they are sharing a screen. A share its owner stops is unpublished
+/// and nobody mutes one, so a muted share was stopped by the SFU and no frame
+/// is coming: `transport-rules.ts`'s `screenLive`, for this engine.
+fn has_live_screen(participant: &RemoteParticipant) -> bool {
+  participant.track_publications().into_values().any(|publication| {
+    publication.kind() == TrackKind::Video
+      && publication.source() == TrackSource::Screenshare
+      && !publication.is_muted()
+  })
+}
+
 fn roster(room: &Room) -> Roster {
   let mut participants: Vec<RosterEntry> = room
     .remote_participants()
@@ -1032,7 +1043,7 @@ fn roster(room: &Room) -> Roster {
         audio_level: participant.audio_level(),
         playing,
         has_camera: has_video_source(&participant, TrackSource::Camera),
-        has_screen: has_video_source(&participant, TrackSource::Screenshare),
+        has_screen: has_live_screen(&participant),
         has_screen_audio: audio_publications_of(&participant, TrackSource::ScreenshareAudio)
           .iter()
           .any(|publication| !publication.is_muted()),

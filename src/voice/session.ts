@@ -1625,6 +1625,33 @@ class VoiceSession {
     }
     if (patch.screen) this.#screenAsked += 1;
     this.#set(patch);
+    if (patch.screen?.on === false) this.#releaseScreen();
+  }
+
+  /**
+   * The share ended without being asked to here. If the server stopped it,
+   * the publication is only muted: the capture behind it is still running,
+   * with the browser's or the system's "sharing your screen" sign up, and its
+   * sound is still published. Stopping it is what the person would have to
+   * press Stop for. For a share that is already gone this does nothing.
+   *
+   * Not `setScreenShareEnabled(false)`: that would clear the line saying why
+   * the share stopped. It is held as the pending request all the same, so a
+   * new share pressed meanwhile cannot be the one this stops.
+   */
+  #releaseScreen(): void {
+    const transport = this.#transport;
+    if (!transport || this.#screenPending) return;
+    this.#busy.screen += 1;
+    const settled: Promise<void> = transport.setScreenShareEnabled(false).then(
+      () => undefined,
+      (error: unknown) => console.warn("could not release a stopped share", error),
+    );
+    this.#screenPending = settled;
+    void settled.then(() => {
+      this.#busy.screen -= 1;
+      if (this.#screenPending === settled) this.#screenPending = null;
+    });
   }
 
   /**
@@ -1911,6 +1938,7 @@ class VoiceSession {
           ...(stops.screen ? { screen: { on: false } } : {}),
           error: stops.line,
         });
+        if (stops.screen) this.#releaseScreen();
         return;
       }
       const call = this.#state.call;
