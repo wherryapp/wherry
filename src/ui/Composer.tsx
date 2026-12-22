@@ -11,7 +11,7 @@ import {
   type FormEvent,
 } from "react";
 import { encodeContent, encodeOp, type AttachmentRef } from "../api/payload";
-import { prepareForUpload } from "./media";
+import { prepareForUpload, uploadName } from "./media";
 import { ApiError, fetchAttachmentUsage, uploadAttachment } from "../api/client";
 import { e2e } from "../crypto";
 import { encryptBlob } from "../crypto/blob";
@@ -533,22 +533,14 @@ export function Composer({
           },
         );
 
+        const name = uploadName(item.file, prepared.mediaType);
         attachments.push({
           id: uploaded.id,
           mediaType: prepared.mediaType,
           byteSize: uploaded.byteSize,
           ...(prepared.width ? { width: prepared.width } : {}),
           ...(prepared.height ? { height: prepared.height } : {}),
-          // The filename, but only when the bytes are the ones that were
-          // picked. `prepareForUpload` re-encodes photos to JPEG, and an
-          // iPhone's "IMG_0001.HEIC" would then name a file that is no
-          // longer a HEIC -- somebody downloads it, the extension lies, and
-          // whatever opens it fails for a reason nothing on screen explains.
-          // Re-encoded images lose the name instead, which costs nothing:
-          // a photo renders inline and is never shown by name.
-          ...(prepared.mediaType === item.file.type && item.file.name
-            ? { name: item.file.name }
-            : {}),
+          ...(name ? { name } : {}),
           ...(sealed ? sealed.ref : {}),
         });
 

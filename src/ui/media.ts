@@ -34,12 +34,37 @@ const MAX_EDGE = 2048;
 /** JPEG quality. 0.82 is the usual point where artefacts stop being visible. */
 const QUALITY = 0.82;
 
+/** What a file is sent as when the browser cannot say what it is. */
+const UNKNOWN_FILE_TYPE = "application/octet-stream";
+
 export type PreparedFile = {
   bytes: Uint8Array;
   mediaType: string;
   width?: number;
   height?: number;
 };
+
+/**
+ * The name to send with a prepared file, or undefined to send none.
+ *
+ * Only when the bytes are the ones that were picked. `prepareForUpload`
+ * re-encodes photos to JPEG, and an iPhone's "IMG_0001.HEIC" would then name
+ * a file that is no longer a HEIC -- somebody downloads it, the extension
+ * lies, and whatever opens it fails for a reason nothing on screen explains.
+ * Re-encoded images lose the name instead, which costs nothing: a photo
+ * renders inline and is never shown by name.
+ *
+ * A file the browser has no type for is sent untouched under
+ * UNKNOWN_FILE_TYPE, so that counts as unchanged: without it every `.dat` or
+ * `.log` arrived as a nameless "Attachment".
+ */
+export function uploadName(
+  file: { name: string; type: string },
+  mediaType: string,
+): string | undefined {
+  const picked = file.type || UNKNOWN_FILE_TYPE;
+  return mediaType === picked && file.name ? file.name : undefined;
+}
 
 export type PrepareError = { kind: "unsupported" | "too-large"; message: string };
 
@@ -61,7 +86,7 @@ export async function prepareForUpload(
     }
     return {
       bytes: new Uint8Array(await file.arrayBuffer()),
-      mediaType: file.type || "application/octet-stream",
+      mediaType: file.type || UNKNOWN_FILE_TYPE,
     };
   }
 
