@@ -1,0 +1,9 @@
+# Written by tauri-plugin's build script on every Android build: a copy of
+# Tauri's own Android API package, and Gradle's output.
+/.tauri
+/android/.tauri
+/android/build
+# Only a standalone `cargo check` of this crate writes these; inside the
+# app, the app's own Cargo.lock and target directory are the ones used.
+/target
+/Cargo.lock

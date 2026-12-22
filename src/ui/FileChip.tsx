@@ -16,8 +16,14 @@
 import { DownloadIcon, FileIcon } from "./kit";
 import { displayFileName, isExecutable } from "./file-policy";
 import { formatBytes } from "./format";
+import { useSave } from "./native-save";
+import { saveLine } from "./save-file";
 
 export function FileChip({
+  /** Which bytes to save, and the sender's word for what they are; for
+   *  Android only (native-save.ts). */
+  attachmentId,
+  mediaType,
   name,
   byteSize,
   /** An object URL once the bytes are in hand; null while loading or failed. */
@@ -32,6 +38,8 @@ export function FileChip({
    */
   onRetry,
 }: {
+  attachmentId: string;
+  mediaType: string;
   name: string;
   byteSize: number;
   url: string | null;
@@ -43,6 +51,8 @@ export function FileChip({
   // extension shown differ from the extension the OS acts on.
   const shown = displayFileName(name) || "Attachment";
   const dangerous = isExecutable(name);
+  const { path, status, save } = useSave();
+  const saved = saveLine(status);
 
   const body = (
     <>
@@ -54,8 +64,11 @@ export function FileChip({
             as often at the end ("...-final-v3.pdf") as the start, and the
             timeline already wraps long words this way. */}
         <span className="block break-all text-sm font-medium">{shown}</span>
-        <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-          {note ?? formatBytes(byteSize)}
+        <span
+          role={saved === null ? undefined : "status"}
+          className="block text-xs text-neutral-500 dark:text-neutral-400"
+        >
+          {saved ?? note ?? formatBytes(byteSize)}
         </span>
       </span>
       {url && (
@@ -71,7 +84,16 @@ export function FileChip({
 
   return (
     <span className="block">
-      {url ? (
+      {url && path !== "link" ? (
+        // Android, where the anchor below does nothing (save-file.ts).
+        <button
+          type="button"
+          onClick={() => save(attachmentId, shown, mediaType)}
+          className={`${shell} hover:bg-neutral-100 dark:hover:bg-neutral-800`}
+        >
+          {body}
+        </button>
+      ) : url ? (
         // An anchor, not a button calling into script. The browser performs
         // the save itself, which is one fewer layer that can be broken -- the
         // same reasoning as the update banner's escape hatch, and it is what

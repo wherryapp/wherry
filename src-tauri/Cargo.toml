@@ -60,6 +60,11 @@ tauri-plugin-wherry-push = { path = "plugins/wherry-push" }
 # client/src/voice/phone-calls.ts; its capability, capabilities/calls-mobile.json,
 # names it and so cannot exist without this line.
 tauri-plugin-wherry-calls = { path = "plugins/wherry-calls" }
+# wherry-files: saves an attachment into Downloads or Pictures on Android, where
+# `<a download>` does nothing. Android only: on iOS the crate registers nothing
+# and its capability (capabilities/files-android.json) does not apply. Mechanism
+# behind client/src/ui/native-save.ts.
+tauri-plugin-wherry-files = { path = "plugins/wherry-files" }
 # The native media engine on the phones, stage N1 of phone-calls-plan.md §8.2:
 # the same crate, the same fork pin and the same features as the desktop table
 # below (change `rev` in both places and LIVEKIT_REV together), but `optional`,

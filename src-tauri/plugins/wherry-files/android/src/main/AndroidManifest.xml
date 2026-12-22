@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  No permission, on purpose. From API 29 an app may add files of its own to
+  Downloads and Pictures through MediaStore without one. Below that it would
+  need WRITE_EXTERNAL_STORAGE, so there the plugin saves nothing and says so
+  (FilesPlugin's `capabilities`).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

@@ -1,0 +1,20 @@
+[package]
+name = "tauri-plugin-wherry-files"
+version = "0.1.0"
+description = "Saves an attachment to an Android phone's own storage"
+authors = ["Wherry"]
+license = ""
+edition = "2021"
+rust-version = "1.77.2"
+publish = false
+# tauri-plugin's build step requires `links`, and it must equal the package
+# name: it is how the app's build finds this plugin's permissions.
+links = "tauri-plugin-wherry-files"
+
+# Registration only. The commands are Kotlin's (android/), and what a file is
+# called and where it goes is the client's (client/src/ui/save-file.ts).
+[dependencies]
+tauri = { version = "2.12.0", default-features = false }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7.0", features = ["build"] }

@@ -28,6 +28,8 @@ import { store } from "../store";
 import { useBackLayer } from "./back";
 import { displayFileName } from "./file-policy";
 import { DownloadIcon, XIcon } from "./kit";
+import { useSave } from "./native-save";
+import { saveLine } from "./save-file";
 import {
   RESET,
   clampPan,
@@ -130,6 +132,8 @@ export function PhotoViewer({
 }) {
   const [shown, setShown] = useState<{ url: string; file: File } | null>(null);
   const [shareable, setShareable] = useState(false);
+  const { path, status, save } = useSave();
+  const saved = saveLine(status);
   /**
    * The transform, twice: a ref that is always current and a state that
    * renders it.
@@ -602,14 +606,26 @@ export function PhotoViewer({
         }}
         className="absolute right-3 z-10 flex items-center gap-2"
       >
-        <a
-          href={shown.url}
-          download={fileNameFor(attachment)}
-          aria-label="Download photo"
-          className={control}
-        >
-          <DownloadIcon />
-        </a>
+        {path === "link" ? (
+          <a
+            href={shown.url}
+            download={fileNameFor(attachment)}
+            aria-label="Download photo"
+            className={control}
+          >
+            <DownloadIcon />
+          </a>
+        ) : (
+          // Android, where the anchor does nothing (save-file.ts).
+          <button
+            type="button"
+            onClick={() => save(attachment.id, fileNameFor(attachment), attachment.mediaType)}
+            aria-label="Download photo"
+            className={control}
+          >
+            <DownloadIcon />
+          </button>
+        )}
         {shareable && (
           <button
             type="button"
@@ -649,6 +665,17 @@ export function PhotoViewer({
         }}
         className="max-h-full max-w-full object-contain will-change-transform"
       />
+      {saved !== null && (
+        // Never a target: a tap on it is a tap on the backdrop, as if it were
+        // not there.
+        <div
+          role="status"
+          style={{ bottom: "max(1.5rem, env(safe-area-inset-bottom, 0px))" }}
+          className="pointer-events-none absolute z-10 rounded-md bg-neutral-800 px-3 py-1.5 text-sm text-white shadow"
+        >
+          {saved}
+        </div>
+      )}
     </div>
   );
 }

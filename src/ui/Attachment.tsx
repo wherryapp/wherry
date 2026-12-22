@@ -157,6 +157,8 @@ export function Attachment({
         // Old attachments predate the payload's `name` field and will never
         // have one; the media type is the only thing left to say about them.
         name={attachment.name ?? `Attachment (${attachment.mediaType})`}
+        attachmentId={attachment.id}
+        mediaType={attachment.mediaType}
         byteSize={attachment.byteSize}
         url={status.state === "ok" ? status.url : null}
         note={fileNote(status.state)}

@@ -1,0 +1,14 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Everything the page's saver (client/src/ui/native-save.ts) calls. Granted to
+the Android shell's main window by capabilities/files-android.json.
+"""
+permissions = [
+  "allow-capabilities",
+  "allow-begin",
+  "allow-append",
+  "allow-finish",
+  "allow-abandon",
+]

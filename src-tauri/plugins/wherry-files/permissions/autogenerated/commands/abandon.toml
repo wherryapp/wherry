@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-abandon"
+description = "Enables the abandon command without any pre-configured scope."
+commands.allow = ["abandon"]
+
+[[permission]]
+identifier = "deny-abandon"
+description = "Denies the abandon command without any pre-configured scope."
+commands.deny = ["abandon"]

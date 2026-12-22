@@ -206,6 +206,10 @@ pub fn run() {
   // delegate another plugin installs, so its place in the order is free.
   #[cfg(mobile)]
   let builder = builder.plugin(tauri_plugin_wherry_calls::init());
+  // wherry-files (saving an attachment on Android; inert on iOS). Its place in
+  // the order is free too.
+  #[cfg(mobile)]
+  let builder = builder.plugin(tauri_plugin_wherry_files::init());
 
   // One `generate_handler!` per platform shape: the macro takes a single
   // list, and the voice commands exist only where the media crate does.

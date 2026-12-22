@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "files-android",
+  "description": "saving an attachment on Android (client/src/ui/native-save.ts)",
+  "platforms": [
+    "android"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "wherry-files:default"
+  ]
+}
