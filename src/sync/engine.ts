@@ -1947,6 +1947,12 @@ export class SyncEngine {
       const event = { type: "call_ring", callId, conversationId, byUserId } as const;
       this.#emit(event);
       broadcast(event);
+      // Rung from a conversation made since the last list read. The sheet
+      // cannot name the caller or be answered without it, and the ring is
+      // over before the next refresh would come round.
+      if (!(await store.getConversation(conversationId))) {
+        this.invalidateConversations();
+      }
       return;
     }
 
