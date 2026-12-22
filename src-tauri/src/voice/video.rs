@@ -1470,6 +1470,27 @@ pub fn local_video(session: u64) -> (bool, bool) {
   .unwrap_or((false, false))
 }
 
+/// `mod.rs`'s `adopt_republished`, for the camera, the share and its sound:
+/// whichever handle named `previous` names its replacement from here on. False
+/// when none did.
+pub fn adopt_republished(session: u64, previous: &TrackSid, publication: &LocalTrackPublication) -> bool {
+  with_live_state(session, |state| {
+    let held = [
+      state.camera.as_mut().map(|p| &mut p.publication),
+      state.screen.as_mut().map(|p| &mut p.publication),
+      state.screen_audio.as_mut().map(|a| &mut a.publication),
+    ];
+    for handle in held.into_iter().flatten() {
+      if handle.sid() == *previous {
+        *handle = publication.clone();
+        return true;
+      }
+    }
+    false
+  })
+  .unwrap_or(false)
+}
+
 /// The SFU muted this device's camera -- a moderator's stop-video
 /// (`moderateVoice`); the page's own mutes close the device in the same step
 /// as the mute, so a muted camera still capturing is someone else's doing.

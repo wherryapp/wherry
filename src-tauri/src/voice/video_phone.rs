@@ -53,6 +53,11 @@ pub fn local_video(_session: u64) -> (bool, bool) {
   (false, false)
 }
 
+/// No video publication to point anywhere.
+pub fn adopt_republished(_session: u64, _previous: &TrackSid, _publication: &LocalTrackPublication) -> bool {
+  false
+}
+
 /// Nothing local to stop.
 pub fn on_camera_muted_remotely(_session: u64) {}
 

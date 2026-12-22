@@ -1136,6 +1136,22 @@ fn local_media(session: u64, room: &Room) -> Event {
   Event::Local { mic_open: mic_unmuted && microphone_gate_open(), camera, screen }
 }
 
+/// Points the handle that named `previous` at the publication that replaced
+/// it. Nothing else changes: the track, its source and its capture are the
+/// ones the SDK carried across. False when nothing here held it.
+fn adopt_republished(session: u64, previous: &TrackSid, publication: &LocalTrackPublication) -> bool {
+  {
+    let mut guard = SESSION.lock().unwrap();
+    if let Some(live) = guard.as_mut().filter(|s| s.id == session) {
+      if live.mic.as_ref().is_some_and(|mic| mic.sid() == *previous) {
+        live.mic = Some(publication.clone());
+        return true;
+      }
+    }
+  }
+  video::adopt_republished(session, previous, publication)
+}
+
 /// The SFU muted this device's microphone -- a moderator (`moderateVoice`'s
 /// `mute`), since the page's own mutes close the gate under `MIC_RECORDING`
 /// before this can look. The SDK has already muted the publication; this
@@ -1272,6 +1288,37 @@ async fn pump(
       RoomEvent::LocalTrackPublished { .. } | RoomEvent::LocalTrackUnpublished { .. } => {
         emit(&app, session, local_media(session, &room));
       }
+      // A full reconnect published this track again, as a new publication
+      // with a new sender. Two things of ours belong to the old one.
+      //
+      // Its cryptor is new and on slot 0, where the call's first key lives;
+      // the call is on another, and a browser holds nothing at 0. Unwalked,
+      // everybody else hears silence while both ends read connected and
+      // unmuted, until the next key change (rig, 2026-12-22: 3 of 3 with a
+      // stopped share's sound parked). It went unseen because the peer's own
+      // `TrackSubscribed` usually lands after this and walks it by luck.
+      //
+      // And every handle we kept names a publication the server has
+      // forgotten: a mute through it is never announced, and a share stopped
+      // through it stays published.
+      RoomEvent::LocalTrackRepublished { previous_sid, publication, .. } => {
+        let index = *shared.key_index.lock().unwrap();
+        let cryptors = apply_key_index(&room, index);
+        log::info!(
+          "voice: {previous_sid} republished as {} after a reconnect -- {cryptors} cryptor(s) on index {index}",
+          publication.sid()
+        );
+        let ours = adopt_republished(session, &previous_sid, &publication);
+        if !ours && publication.source() == TrackSource::Screenshare {
+          // Stopped while it was being republished: that stop could only
+          // name the old publication, so this one is a share nobody can end.
+          log::info!("voice: the share was stopped during the reconnect -- unpublishing it");
+          if let Err(error) = room.local_participant().unpublish_track(&publication.sid()).await {
+            log::warn!("voice: unpublish a republished share: {error}");
+          }
+        }
+        emit(&app, session, local_media(session, &room));
+      }
       RoomEvent::ParticipantEncryptionStatusChanged { .. }
       | RoomEvent::ParticipantNameChanged { .. }
       | RoomEvent::ParticipantMetadataChanged { .. } => {
@@ -1303,6 +1350,9 @@ async fn pump(
       RoomEvent::Reconnected => {
         emit(&app, session, connection("connected", quality()));
         emit(&app, session, Event::Roster { roster: roster(&room) });
+        // The SDK sends this after the last republish, so no cryptor is made
+        // after this walk that nothing else will walk.
+        apply_key_index(&room, *shared.key_index.lock().unwrap());
         // A full reconnect has just republished every local track, a parked
         // share's sound (muted) included, and the new senders' `MuteStream`
         // comes with the next offer: see point 3 above
