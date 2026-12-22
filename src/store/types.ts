@@ -477,6 +477,14 @@ export type PublicChannelState = Record<
  */
 export const META_HUB_EVENTS = "hubs.events";
 
+/**
+ * Conversations this device still holds and the account is no longer in, as
+ * a sorted list of ids (`string[]`). Their rows are kept on purpose -- being
+ * removed does not take back what was sent to you -- so membership has to be
+ * said separately. Rewritten by each conversation refresh.
+ */
+export const META_DEPARTED = "conversations.departed";
+
 export type HubEventState = Record<string, { latest: string | null }>;
 
 /**

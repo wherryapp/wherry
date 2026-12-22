@@ -56,6 +56,7 @@ import { BlobCryptoError, openAttachmentBytes } from "../crypto/blob";
 import { store } from "../store";
 import {
   META_ANNOUNCEMENTS,
+  META_DEPARTED,
   META_DELIVERED_PREFIX,
   META_HUBS,
   META_HUB_EVENTS,
@@ -505,11 +506,11 @@ export class SyncEngine {
   #lastForwardSync = 0;
   #lastHistoryKeyRefresh = 0;
   #lastPublicSweep = 0;
-  /** A wake (or the reconnect drain) arrived since the last readable sweep. */
   /** Per conversation, what the last read of its notice lines left behind. */
   #seenEvents = new Map<string, SeenEvents>();
   /** When every conversation's notice lines were last read; 0 is never. */
   #lastFullEventRead = 0;
+  /** A wake (or the reconnect drain) arrived since the last readable sweep. */
   #publicWake = false;
   /**
    * The conversation ids the server's last list answered with, or null
@@ -1426,11 +1427,23 @@ export class SyncEngine {
     if (now - this.#lastConversationRefresh < CONVERSATION_REFRESH_MS) return;
     if (signal.aborted) return;
 
+    // Read before the list is asked for: a conversation this device stored
+    // before then exists on the server, so its absence from the answer means
+    // the account is no longer in it, never that the answer is too old.
+    const held = await store.listConversations();
     const conversations = await listConversations();
     this.#lastConversationRefresh = now;
     this.#listedConversations = new Set(
       conversations.map((conversation) => conversation.id),
     );
+    const departed = held
+      .map((conversation) => conversation.id)
+      .filter((id) => !this.#listedConversations!.has(id))
+      .sort();
+    const before = (await store.getMeta<string[]>(META_DEPARTED)) ?? [];
+    if (before.join() !== departed.join()) {
+      await store.setMeta(META_DEPARTED, departed);
+    }
 
     await store.putConversations(conversations);
     await this.#refreshEvents(conversations, signal);
@@ -1983,6 +1996,9 @@ export class SyncEngine {
         ...(source ? { source } : {}),
       } as const;
       this.#emit(event);
+      // Its line ("Call · 12 min", "Missed call from ...") was written with
+      // the end, so read it now rather than up to a refresh later.
+      if (status === "ended") this.invalidateConversations();
       // NOT broadcast to the other tabs when it carries an error: the frame
       // was addressed to this device, and the tab holding the call is this
       // one (the Web Lock guarantees it).
@@ -2147,9 +2163,10 @@ export class SyncEngine {
    * Notice lines, on the same cadence as the conversation list rather than
    * the poll cadence -- they change exactly as often as membership does.
    *
-   * Direct conversations never have any (only a group can be renamed or have
-   * members added), so this only ever calls out for groups, and only for one
-   * whose lines may have changed (`eventsNeedReading`). Fetches the newest
+   * Only for a conversation whose lines may have changed (`eventsNeedReading`).
+   * Direct conversations included: nobody renames one or is added to it, but
+   * a call writes its line there, and leaving them out kept "Missed call"
+   * from ever appearing in the one place most calls are made. Fetches the newest
    * page rather than tracking a per-conversation cursor: notices are rare,
    * `putEvents` upserts on id, and the newest EVENTS_DEFAULT_LIMIT comfortably
    * covers a group's entire membership history in practice.
@@ -2170,12 +2187,11 @@ export class SyncEngine {
     }
     for (const conversation of conversations) {
       if (signal.aborted) return;
-      // Channels rename like groups do (the hub service writes the same
-      // notice row), so they get the same sweep.
-      if (conversation.kind !== "group" && conversation.kind !== "channel") {
-        continue;
-      }
       const latest = conversation.latestEventId;
+      // An older server does not say which have lines. There a direct
+      // conversation is left alone, as it always was, rather than costing a
+      // request each on every sweep.
+      if (latest === undefined && conversation.kind === "direct") continue;
       if (!eventsNeedReading(latest, this.#seenEvents.get(conversation.id))) {
         continue;
       }

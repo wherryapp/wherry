@@ -30,6 +30,7 @@ import {
 } from "../api/payload";
 import {
   META_ANNOUNCEMENTS,
+  META_DEPARTED,
   META_ANNOUNCEMENTS_SEEN,
   META_DELIVERED_PREFIX,
   META_HUBS,
@@ -153,6 +154,26 @@ export function useConversations(): {
   });
 
   return { conversations, reload };
+}
+
+/** Whether the account has left (or been removed from) a conversation this
+ *  device still holds. False until the store has answered. */
+export function useDeparted(conversationId: string | null): boolean {
+  const [departed, setDeparted] = useState<readonly string[]>([]);
+  const readSeq = useRef(0);
+  const reload = useCallback(() => {
+    const seq = ++readSeq.current;
+    void store.getMeta<string[]>(META_DEPARTED).then((ids) => {
+      if (seq === readSeq.current) setDeparted(ids ?? []);
+    });
+  }, []);
+
+  useEffect(reload, [reload]);
+  useSyncEvents((event) => {
+    if (event.type === "conversations") reload();
+  });
+
+  return conversationId !== null && departed.includes(conversationId);
 }
 
 const PAGE = 50;

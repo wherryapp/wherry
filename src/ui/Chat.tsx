@@ -55,6 +55,7 @@ import { openExternal, updateDestination } from "../api/shell";
 import {
   useAnnouncements,
   useConversations,
+  useDeparted,
   useHubs,
   useNewestMessageId,
   useSyncStatus,
@@ -414,19 +415,24 @@ export function Chat({
   const { hubs } = useHubs();
   const current = conversations.find((c) => c.id === selected);
 
+  const departed = useDeparted(selected);
+
   // A details or pins panel is drawn only while its conversation is the
-  // selected one and still in the list. When it stops being either -- the
-  // group was left or deleted elsewhere, a profile card's "Message" moved the
-  // selection -- the flag is dropped here, during render, rather than left
+  // selected one and the account is still in it. The list alone does not say
+  // the second: a stored conversation outlives leaving it (`useDeparted`).
+  // When it stops being either -- the group was left or deleted elsewhere, a
+  // profile card's "Message" moved the selection -- the flag is dropped here, during render, rather than left
   // set: a stale flag used to bring the panel back over the next conversation
   // selected (a DM got GroupDetails), and kept the shortcuts' `panelOpen`
   // true with nothing on screen.
   const groupDetailsShown =
     groupDetailsFor !== null &&
     current?.id === groupDetailsFor &&
-    current.kind === "group";
+    current.kind === "group" &&
+    !departed;
   if (groupDetailsFor !== null && !groupDetailsShown) setGroupDetailsFor(null);
-  const pinsShown = pinsFor !== null && current?.id === pinsFor && !!current.hubId;
+  const pinsShown =
+    pinsFor !== null && current?.id === pinsFor && !!current.hubId && !departed;
   if (pinsFor !== null && !pinsShown) setPinsFor(null);
 
   const isDesktop = useIsDesktop();
