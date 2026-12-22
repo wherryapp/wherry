@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { logout } from "./api/client";
 import { clearSession, loadSession, type StoredSession } from "./api/session";
 import { selfStatus } from "./sync/self-status";
@@ -95,6 +95,19 @@ export default function App() {
     void voice.resumeAfterReload(callHolder);
   }, [callHolder]);
 
+  // A call belongs to the account that is in it, and everything that can hang
+  // it up is drawn by that account's screens. So when the account goes -- a
+  // sign-out here or in another tab, a revoked device, a changed password, a
+  // build walled off -- the call goes with it. Without this the microphone
+  // stayed live behind the sign-in form, heard by everybody, with no button
+  // to end it (rig, 2026-12-22, both engines).
+  const heldFor = useRef(callHolder);
+  useEffect(() => {
+    const before = heldFor.current;
+    heldFor.current = callHolder;
+    if (before !== null && before !== callHolder) void voice.leave();
+  }, [callHolder]);
+
   // A sign-out in one tab has to reach the others, or they keep rendering a
   // dead session's history.
   useEffect(() => {
@@ -104,6 +117,14 @@ export default function App() {
   }, []);
 
   const signOut = useCallback(async () => {
+    // First, while the session can still say this person left: afterwards the
+    // others would see them until the SFU noticed. It closes the microphone
+    // before it asks the server anything, and a server that does not answer
+    // must not hold up the sign-out.
+    await Promise.race([
+      voice.leave(),
+      new Promise((resolve) => setTimeout(resolve, 3_000)),
+    ]);
     try {
       // Best effort. The session is revoked server-side if this succeeds, but
       // a failed request must not trap the user in a signed-in UI.
