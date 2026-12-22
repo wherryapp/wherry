@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS only, and only for a build signed with a real identity: Tauri turns
+     the hardened runtime on for those, and under it macOS refuses the camera and
+     the microphone to an app that does not carry these two keys, whatever the
+     person answers. The ad-hoc CI build has no hardened runtime and ignores them. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+</dict>
+</plist>
