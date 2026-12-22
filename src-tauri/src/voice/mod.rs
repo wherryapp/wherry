@@ -2057,6 +2057,10 @@ pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
   // doing and nobody is sent a mute they would see for a third of a second.
   #[cfg(desktop)]
   let health = {
+    // Read first, for the line below: with no other live sender, disabling
+    // the track stops the device's recording, and the reading then called
+    // every healthy call's microphone SILENT (rig, 2026-12-22).
+    let recording = platform_audio().map(|audio| audio.is_recording_initialized()).unwrap_or(false);
     let mic = SESSION.lock().unwrap().as_ref().and_then(|s| s.mic.clone());
     if let Some(LocalTrack::Audio(track)) = mic.as_ref().and_then(|p| p.track()) {
       track.rtc_track().set_enabled(false);
@@ -2065,6 +2069,12 @@ pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
       .await
       .ok()
       .and_then(Result::ok)
+      .map(|mut stats| {
+        if recording {
+          stats["mic"]["systemMuted"] = json!(false);
+        }
+        stats
+      })
   };
   let taken = {
     let mut guard = SESSION.lock().unwrap();
