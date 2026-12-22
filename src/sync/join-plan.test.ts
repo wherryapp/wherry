@@ -11,11 +11,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CALL_CREATE_GRACE_MS,
   CREATION_GRACE_MS,
-  WELCOME_ATTEMPTS,
+  mayCreateForCall,
   planJoin,
   planReconcile,
   planWelcomeFailure,
+  WELCOME_ATTEMPTS,
 } from "./join-plan.ts";
 
 const ME = "01a058ac-0000-7000-8000-000000000001";
@@ -280,4 +282,14 @@ test("planReconcile does noted ones first, once, and keeps an unknown noted id",
     planReconcile({ noted: [], conversations, sweeping: false }),
     { noted: [], swept: [] },
   );
+});
+
+test("a call's group is made by whoever started the call, at once", () => {
+  assert.equal(mayCreateForCall({ startedByMe: true, waitedMs: 0 }), true);
+});
+
+test("anybody else joins what the starter makes, unless it never comes", () => {
+  assert.equal(mayCreateForCall({ startedByMe: false, waitedMs: 0 }), false);
+  assert.equal(mayCreateForCall({ startedByMe: false, waitedMs: CALL_CREATE_GRACE_MS - 1 }), false);
+  assert.equal(mayCreateForCall({ startedByMe: false, waitedMs: CALL_CREATE_GRACE_MS }), true);
 });

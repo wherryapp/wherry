@@ -179,3 +179,27 @@ export function planReconcile(input: {
     .map((conversation) => conversation.id);
   return { noted, swept };
 }
+
+/**
+ * How long somebody joining a call leaves making its group to whoever started
+ * the call. Longer than the starter needs (a second or two), and well inside
+ * the time a join waits for its key.
+ */
+export const CALL_CREATE_GRACE_MS = 8_000;
+
+/**
+ * Whether a device waiting on a call may make the conversation's group at
+ * once, rather than keep the background sweep's minute of deference.
+ *
+ * A call in a conversation nobody has sealed anything in yet waits on a group
+ * that nothing else is about to make, and both ends of it are waiting: both
+ * creating is the one race worth avoiding, since the loser finds out a sweep
+ * later. So the starter makes it and everybody else joins what the starter
+ * published, unless the starter has plainly not managed to.
+ */
+export function mayCreateForCall(input: {
+  startedByMe: boolean;
+  waitedMs: number;
+}): boolean {
+  return input.startedByMe || input.waitedMs >= CALL_CREATE_GRACE_MS;
+}

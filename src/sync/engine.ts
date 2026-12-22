@@ -625,6 +625,8 @@ export class SyncEngine {
             conversationIds: message.conversationIds,
           }),
         );
+      } else if (message.type === "group-intent" && this.#socket) {
+        this.#wantGroupHere(message.conversationId, message.mayCreate);
       }
     });
   }
@@ -801,6 +803,21 @@ export class SyncEngine {
     // anybody does with a new hub. Invalidating makes the woken pass sweep.
     if (entry.pendingEncryption) mlsSync.invalidate();
 
+    this.poke();
+  }
+
+  /**
+   * A call is waiting for this conversation's encryption group: see to it now
+   * (`MlsSync.wantGroup`). The tab in the call need not be the leading one,
+   * and only the leader reconciles, so the others are told as well.
+   */
+  wantGroup(conversationId: string, mayCreate: boolean): void {
+    this.#wantGroupHere(conversationId, mayCreate);
+    broadcast({ type: "group-intent", conversationId, mayCreate });
+  }
+
+  #wantGroupHere(conversationId: string, mayCreate: boolean): void {
+    mlsSync.wantGroup(conversationId, mayCreate);
     this.poke();
   }
 

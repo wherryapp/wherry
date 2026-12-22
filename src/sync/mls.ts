@@ -110,6 +110,19 @@ export class MlsSync {
    */
   #notedCommits = new Set<string>();
 
+  /**
+   * Conversations whose group a call is waiting for, and whether this device
+   * may make it (`mayCreateForCall`). Handled by the next tick whatever the
+   * sweep's cadence, like a noted commit: the sweep comes round every thirty
+   * seconds and then defers for a minute, and a call gives up after twenty.
+   */
+  #wantedGroups = new Map<string, boolean>();
+
+  /** "A call is waiting on this conversation's group" -- via engine.ts. */
+  wantGroup(conversationId: string, mayCreate: boolean): void {
+    this.#wantedGroups.set(conversationId, mayCreate);
+  }
+
   /** A rotation lost its race; see `takeKeysBehind`. */
   #keysBehind = false;
 
@@ -143,6 +156,7 @@ export class MlsSync {
     this.#missingGroupSince.clear();
     this.#goneConversations.clear();
     this.#notedCommits.clear();
+    this.#wantedGroups.clear();
   }
 
   /**
@@ -177,6 +191,13 @@ export class MlsSync {
 
     const now = Date.now();
     const sweeping = now - this.#lastReconcile >= RECONCILE_INTERVAL_MS;
+    for (const [conversationId, mayCreate] of [...this.#wantedGroups]) {
+      if (signal.aborted) return joined;
+      this.#wantedGroups.delete(conversationId);
+      // The welcome drain above, or an earlier ask, may have settled it.
+      if ((await handshake.epoch(conversationId)) !== null) continue;
+      await this.#reconcileOne(conversationId, me, mayCreate, now);
+    }
     if (this.#notedCommits.size === 0 && !sweeping) return joined;
 
     // Which conversations have something queued that cannot be sealed

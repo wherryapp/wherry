@@ -42,6 +42,7 @@ import { isServerReadable } from "../api/hub-class";
 import { SHELL } from "../api/shell";
 import { e2e } from "../crypto";
 import { sync, type SyncEvent } from "../sync/engine";
+import { mayCreateForCall } from "../sync/join-plan";
 import { broadcast, subscribeToBroadcasts } from "../sync/leader";
 import { mlsSync } from "../sync/mls";
 import { createTransport, findOrphanedCall, transportIsNative } from "./index";
@@ -325,6 +326,9 @@ const ORPHAN_RETRY_MS = 10_000;
 const ORPHAN_RETRIES = 3;
 const EPOCH_POLL_MS = 2_000;
 const KEY_WAIT_MS = 20_000;
+
+/** Shown while that wait lasts, and taken down when it ends well. */
+const WAITING_FOR_KEY = "Setting up encryption…";
 /** How often a frame that would not open may trigger a group reconcile. */
 const KEY_NUDGE_MS = 10_000;
 /** Speaker changes arrive several times a second while anyone talks; the
@@ -1092,7 +1096,7 @@ class VoiceSession {
 
     let derived: { epoch: number; secret: Uint8Array } | null = null;
     if (e2ee) {
-      derived = await this.#deriveKeyWithPatience(plan.conversation.id, result.call.id, attempt);
+      derived = await this.#deriveKeyWithPatience(plan.conversation.id, result.call, attempt);
       // Superseded while waiting: the teardown knew the call and told the
       // server; nothing here to undo.
       if (!attempt.live) return;
@@ -1508,23 +1512,34 @@ class VoiceSession {
 
   async #deriveKeyWithPatience(
     conversationId: string,
-    callId: string,
+    call: Call,
     attempt: JoinAttempt,
   ): Promise<{ epoch: number; secret: Uint8Array } | null> {
     const handshake = e2e.handshake;
     if (!handshake) return null;
-    const deadline = Date.now() + KEY_WAIT_MS;
+    const started = Date.now();
+    const deadline = started + KEY_WAIT_MS;
+    const startedByMe = call.startedByUserId === loadSession()?.user.id;
     for (;;) {
       try {
-        const derived = await deriveCallKey(handshake, conversationId, callId);
-        if (derived) return derived;
+        const derived = await deriveCallKey(handshake, conversationId, call.id);
+        if (derived) {
+          if (this.#state.error === WAITING_FOR_KEY) this.#set({ error: null });
+          return derived;
+        }
       } catch {
         // Treated as "not yet": the sweep may be mid-join.
       }
       // Superseded: the caller checks and stops, and "Setting up
       // encryption…" must not land on the idle state the teardown left.
       if (Date.now() >= deadline || !attempt.live) return null;
-      this.#set({ error: "Setting up encryption…" });
+      this.#set({ error: WAITING_FOR_KEY });
+      // Nothing else is about to make the group: a conversation nobody has
+      // written in yet has none, and the background sweep is in no hurry.
+      sync.wantGroup(
+        conversationId,
+        mayCreateForCall({ startedByMe, waitedMs: Date.now() - started }),
+      );
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
   }

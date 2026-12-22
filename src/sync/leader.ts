@@ -305,6 +305,7 @@ export type SyncBroadcast =
     }
   /** ...and what a follower wants the leader's socket to say. */
   | { type: "typing-intent"; conversationId: string }
+  | { type: "group-intent"; conversationId: string; mayCreate: boolean }
   | { type: "presence-intent"; conversationId: string }
   | { type: "presence-bulk-intent"; conversationIds: string[] }
   | { type: "signed-out" }
