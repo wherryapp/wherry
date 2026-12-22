@@ -710,6 +710,30 @@ fn take_share_stop_pending(id: u64) -> bool {
   }
 }
 
+/// The one way the shell stops the microphone.
+///
+/// **On Windows an initialised module is started before it is stopped.** A
+/// late negotiation can stop recording and initialise it again with the
+/// built-in canceller and never start it (above). That capture is the DMO,
+/// and libwebrtc lets go of it only as its capture thread ends (believed from
+/// `StopRecording`, which with no thread releases just the WASAPI clients).
+/// Never started, there is no thread: Windows went on listing the microphone
+/// as in use by this process, its sign lit, through the hang-up and the next
+/// call until the app quit (rig, 2026-12-22). Starting a module that is
+/// already recording does nothing, so the ordinary stop is unchanged.
+fn stop_microphone(audio: &PlatformAudio, when: &str) {
+  #[cfg(target_os = "windows")]
+  if audio.is_recording_initialized() {
+    if let Err(error) = audio.start_recording() {
+      log::warn!("voice: start_recording before the stop {when}: {error:?}");
+    }
+  }
+  if let Err(error) = audio.stop_recording() {
+    log::debug!("voice: stop_recording {when}: {error:?}");
+  }
+  note_recording_stopped();
+}
+
 /// Recording stopped and started again through the shell's own path, if the
 /// microphone is open: the repair in front of the init, as on an unmute.
 fn restart_open_microphone(when: &str) {
@@ -727,10 +751,7 @@ fn restart_open_microphone(when: &str) {
     "voice: {when} -- the share's sound was muted before its sender was negotiated, so recording is restarted rather than read (initialised {})",
     audio.is_recording_initialized()
   );
-  if let Err(error) = audio.stop_recording() {
-    log::debug!("voice: stop_recording {when}: {error:?}");
-  }
-  note_recording_stopped();
+  stop_microphone(&audio, when);
   restart_recording(&audio, id, processing, engine_held, when);
 }
 
@@ -1193,11 +1214,8 @@ fn on_microphone_muted_remotely(session: u64, room: &Room) {
     return;
   }
   if let Ok(audio) = platform_audio() {
-    if let Err(error) = audio.stop_recording() {
-      log::debug!("voice: stop_recording after a remote mute: {error:?}");
-    }
-    // So the unmute's `settle_before_start` measures from this stop.
-    note_recording_stopped();
+    // The unmute's `settle_before_start` measures from this stop.
+    stop_microphone(&audio, "after a remote mute");
   }
   set_mic_start_failed(session, false);
   set_microphone_gate(false, "after the SFU muted the microphone");
@@ -2189,11 +2207,8 @@ pub async fn voice_disconnect() -> VoiceResult<DisconnectResult> {
     // After any check already under way, which read the session before it
     // was taken above; every later one finds no session.
     let _sequence = mic_recording_lock();
-    if let Err(error) = audio.stop_recording() {
-      log::debug!("voice: stop_recording on disconnect: {error:?}");
-    }
-    // So a call started straight after this one waits out the settle too.
-    note_recording_stopped();
+    // A call started straight after this one waits out the settle too.
+    stop_microphone(&audio, "on disconnect");
     // After the stop, so the stop reaches the device (a closed gate turns
     // the proxy's `StopRecording` into bookkeeping only).
     set_microphone_gate(false, "at hang-up");
@@ -2285,10 +2300,7 @@ pub async fn voice_set_mic(
       }
     } else {
       publication.mute();
-      if let Err(error) = audio.stop_recording() {
-        log::debug!("voice: stop_recording on mute: {error:?}");
-      }
-      note_recording_stopped();
+      stop_microphone(&audio, "on mute");
       // Stopped on purpose: a failed start before this is moot, and the
       // unmute initialises and starts afresh.
       set_mic_start_failed(id, false);
@@ -2551,10 +2563,7 @@ fn switch_capture(
   });
   let open = matches!(snapshot, Some((_, true, _, _))) && microphone_gate_open();
   if audio.is_recording_initialized() {
-    if let Err(error) = audio.stop_recording() {
-      log::debug!("voice: stop_recording for a capture switch: {error:?}");
-    }
-    note_recording_stopped();
+    stop_microphone(&audio, "for a capture switch");
   }
   audio
     .set_recording_device(id)
