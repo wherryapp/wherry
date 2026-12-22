@@ -133,7 +133,14 @@ type NativeEvent = { session: number } & (
   | { kind: "token"; token: string }
   // This device's own media, read by the shell when a local track was muted,
   // unmuted or unpublished -- a moderator's included (mod.rs `Event::Local`).
-  | { kind: "local"; micOpen: boolean; camera: boolean; screen: boolean }
+  // `screenStopped` is absent from a shell older than the page (`tauri dev`).
+  | {
+      kind: "local";
+      micOpen: boolean;
+      camera: boolean;
+      screen: boolean;
+      screenStopped?: boolean;
+    }
 );
 
 /** video.rs's `PopoutWire`: a pop-out window resized (`height` in device
@@ -1108,7 +1115,12 @@ export class NativeTransport implements VoiceTransport {
         if (this.#endpoint) this.#endpoint = { ...this.#endpoint, token: payload.token };
         break;
       case "local":
-        this.#local = { micOpen: payload.micOpen, camera: payload.camera, screen: payload.screen };
+        this.#local = {
+          micOpen: payload.micOpen,
+          camera: payload.camera,
+          screen: payload.screen,
+          screenStopped: payload.screenStopped === true,
+        };
         events.localChanged?.();
         break;
     }

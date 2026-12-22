@@ -1108,7 +1108,13 @@ enum Event {
   /// a moderator's mute or stop-video, which the SFU applies and the SDK
   /// mirrors onto the local publication with no other word to the page
   /// (client-voice-2). Read when sent, not taken from the event.
-  Local { mic_open: bool, camera: bool, screen: bool },
+  ///
+  /// `screen_stopped`: a share is still published here and the SFU has muted
+  /// it, which only a moderator or the grant's police does. Its own word, and
+  /// not `screen: false`, because that has innocent readings: this event goes
+  /// out for a share being published before the command publishing it has
+  /// stored it. The page ends a share on this and on nothing less.
+  Local { mic_open: bool, camera: bool, screen: bool, screen_stopped: bool },
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1132,8 +1138,23 @@ fn local_media(session: u64, room: &Room) -> Event {
     .track_publications()
     .into_values()
     .any(|publication| publication.source() == TrackSource::Microphone && !publication.is_muted());
-  let (camera, screen) = video::local_video(session);
-  Event::Local { mic_open: mic_unmuted && microphone_gate_open(), camera, screen }
+  let (camera, held) = video::local_video(session);
+  let shares: Vec<bool> = room
+    .local_participant()
+    .track_publications()
+    .into_values()
+    .filter(|publication| publication.source() == TrackSource::Screenshare)
+    .map(|publication| publication.is_muted())
+    .collect();
+  Event::Local {
+    mic_open: mic_unmuted && microphone_gate_open(),
+    camera,
+    // The room's word as well as ours: a share is on from its publish, a
+    // moment before `voice_set_screen` stores it, and stays on while a full
+    // reconnect has it unpublished.
+    screen: held || shares.contains(&false),
+    screen_stopped: !shares.is_empty() && !shares.contains(&false),
+  }
 }
 
 /// Points the handle that named `previous` at the publication that replaced
@@ -3325,8 +3346,11 @@ mod event_wire_tests {
       // The only multi-word field today, and the one that went out as
       // `mic_open` (mac-1001 F1).
       (
-        Event::Local { mic_open: false, camera: true, screen: false },
-        json!({ "session": 7, "kind": "local", "micOpen": false, "camera": true, "screen": false }),
+        Event::Local { mic_open: false, camera: true, screen: false, screen_stopped: true },
+        json!({
+          "session": 7, "kind": "local", "micOpen": false, "camera": true, "screen": false,
+          "screenStopped": true,
+        }),
       ),
     ];
     for (event, expected) in cases {

@@ -1605,8 +1605,9 @@ class VoiceSession {
   #onLocalChanged(): void {
     const transport = this.#transport;
     if (!transport || this.#leaving) return;
+    const reading = transport.localMedia();
     const patch = localMediaPatch({
-      reading: transport.localMedia(),
+      reading,
       state: this.#state,
       busy: {
         mic: this.#busy.mic > 0 || this.#micStarting?.live === true,
@@ -1614,26 +1615,31 @@ class VoiceSession {
         screen: this.#busy.screen > 0 || this.#screenPending !== null,
       },
     });
-    if (!patch) return;
-    if (patch.micMuted !== undefined) {
-      this.#micAsked += 1;
-      this.#micWanted = patch.micMuted;
+    if (patch) {
+      if (patch.micMuted !== undefined) {
+        this.#micAsked += 1;
+        this.#micWanted = patch.micMuted;
+      }
+      if (patch.camera) {
+        this.#cameraAsked += 1;
+        this.#cameraWanted = null;
+      }
+      if (patch.screen) this.#screenAsked += 1;
+      this.#set(patch);
     }
-    if (patch.camera) {
-      this.#cameraAsked += 1;
-      this.#cameraWanted = null;
-    }
-    if (patch.screen) this.#screenAsked += 1;
-    this.#set(patch);
-    if (patch.screen?.on === false) this.#releaseScreen();
+    if (reading.screenStopped) this.#releaseScreen();
   }
 
   /**
-   * The share ended without being asked to here. If the server stopped it,
-   * the publication is only muted: the capture behind it is still running,
-   * with the browser's or the system's "sharing your screen" sign up, and its
-   * sound is still published. Stopping it is what the person would have to
-   * press Stop for. For a share that is already gone this does nothing.
+   * The server stopped this device's share, by muting it. The capture behind
+   * it is still running, with the browser's or the system's "sharing your
+   * screen" sign up, and its sound is still published. Closing it is what the
+   * person would have to press Stop for.
+   *
+   * Only ever on the server's word (`LocalMedia.screenStopped`, or its
+   * VIDEO_OVER_GRANT frame), never on a reading of `screen: false`: a share
+   * reads off for a moment as it starts, and taking that for an end stopped
+   * one healthy share in ten on Windows (rig, 2026-12-22).
    *
    * Not `setScreenShareEnabled(false)`: that would clear the line saying why
    * the share stopped. It is held as the pending request all the same, so a
@@ -1641,7 +1647,15 @@ class VoiceSession {
    */
   #releaseScreen(): void {
     const transport = this.#transport;
-    if (!transport || this.#screenPending) return;
+    if (!transport) return;
+    const pending = this.#screenPending;
+    if (pending) {
+      // Stopped while it was still starting: look again once it has.
+      void pending.then(() => {
+        if (this.#transport === transport) this.#onLocalChanged();
+      });
+      return;
+    }
     this.#busy.screen += 1;
     const settled: Promise<void> = transport.setScreenShareEnabled(false).then(
       () => undefined,

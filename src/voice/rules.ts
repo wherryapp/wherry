@@ -819,7 +819,18 @@ export function cameraOnVisibility(input: {
  * published. The transport's reading, never the page's intent -- which is
  * the point of it (`localMediaPatch`).
  */
-export type LocalMedia = { micOpen: boolean; camera: boolean; screen: boolean };
+export type LocalMedia = {
+  micOpen: boolean;
+  camera: boolean;
+  screen: boolean;
+  /**
+   * The server stopped this device's share: it is still published, and muted,
+   * which its owner never does. Not the same as `screen: false`, which is also
+   * what a share reads for a moment while it is starting. Only this says that
+   * there is something left to close.
+   */
+  screenStopped?: boolean;
+};
 
 /**
  * What the page should believe about its own microphone, camera and screen

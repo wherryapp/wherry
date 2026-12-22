@@ -699,11 +699,13 @@ export class WebviewTransport implements VoiceTransport {
     if (!local) return { micOpen: false, camera: false, screen: false };
     const mic = local.getTrackPublication(Track.Source.Microphone);
     const camera = local.getTrackPublication(Track.Source.Camera);
+    const screen = local.getTrackPublication(Track.Source.ScreenShare);
     return {
       micOpen: mic !== undefined && !mic.isMuted,
       // A camera turned off is a muted publication (see TransportParticipant).
       camera: camera !== undefined && !camera.isMuted,
-      screen: screenLive(local.getTrackPublication(Track.Source.ScreenShare)),
+      screen: screenLive(screen),
+      screenStopped: screen !== undefined && !screenLive(screen),
     };
   }
 
