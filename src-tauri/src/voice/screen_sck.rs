@@ -937,17 +937,41 @@ impl Stream {
     let sink: Retained<ScreenSink> = unsafe { msg_send![super(sink), init] };
     let sink = Retained::into_raw(sink) as usize;
     SHEET_OWNER.store(sink, Ordering::SeqCst);
-    on_main(move || {
-      // SAFETY: the shared picker, a sink we retain for the share's life,
-      // and the sheet's documented calls, on the main thread.
+    // Debug builds only: the main display without the sheet, so a share can be
+    // read with nobody at the keyboard. A release build always asks.
+    #[cfg(debug_assertions)]
+    if std::env::var("WHERRY_DEV_SCREEN").as_deref() == Ok("display") {
+      let chosen = shared.clone();
+      let content_ready = RcBlock::new(move |content: *mut AnyObject, error: *mut AnyObject| {
+        if content.is_null() {
+          log::warn!("voice: dev share has no content to share: {}", describe(error));
+          chosen.inner.lock().unwrap().first.take();
+          return;
+        }
+        // SAFETY: ScreenCaptureKit's own objects on its own queue; the sink
+        // is retained for the share's life. The filter is left to leak.
+        unsafe {
+          let displays: *mut AnyObject = msg_send![content, displays];
+          let display: *mut AnyObject = msg_send![displays, firstObject];
+          let none: *mut AnyObject = msg_send![class!(NSArray), array];
+          let filter: *mut AnyObject = msg_send![class!(SCContentFilter), alloc];
+          let filter: *mut AnyObject =
+            msg_send![filter, initWithDisplay: display, excludingWindows: none];
+          log::info!("voice: dev share of the main display, no sheet");
+          chosen.on_filter(filter, &*(sink as *const ScreenSink));
+        }
+      });
+      // SAFETY: a class method; the block is copied by the framework.
       unsafe {
-        let picker = picker();
-        let sink = sink as *mut ScreenSink;
-        let _: () = msg_send![picker, addObserver: &*sink];
-        let _: () = msg_send![picker, setActive: true];
-        let _: () = msg_send![picker, present];
+        let _: () = msg_send![
+          class!(SCShareableContent), getShareableContentWithCompletionHandler: &*content_ready
+        ];
       }
-    });
+    } else {
+      Self::present_sheet(sink);
+    }
+    #[cfg(not(debug_assertions))]
+    Self::present_sheet(sink);
     log::info!("voice: screen sheet opened{}", if audio { " (sound asked for)" } else { "" });
 
     // The still-picture repeat (`REPEAT_AFTER`).
@@ -972,6 +996,21 @@ impl Stream {
         .map_err(|e| VoiceError::new("screen_failed", e.to_string()))?
     };
     Ok(Stream { shared, sink, stop, repeat: Some(repeat) })
+  }
+
+  /// The OS sheet, for a sink to hear from.
+  fn present_sheet(sink: usize) {
+    on_main(move || {
+      // SAFETY: the shared picker, a sink we retain for the share's life,
+      // and the sheet's documented calls, on the main thread.
+      unsafe {
+        let picker = picker();
+        let sink = sink as *mut ScreenSink;
+        let _: () = msg_send![picker, addObserver: &*sink];
+        let _: () = msg_send![picker, setActive: true];
+        let _: () = msg_send![picker, present];
+      }
+    });
   }
 
   /// Stops the stream, leaves the sheet, and lets go of everything. Waits for

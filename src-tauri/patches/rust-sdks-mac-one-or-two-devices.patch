@@ -1,0 +1,415 @@
+From 44cbc2a26adfba9fb527dadfe2a1a3271558821e Mon Sep 17 00:00:00 2001
+From: Connor Tarabocchia <318465412+ctarabocchia@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:29:25 -0500
+Subject: [PATCH] webrtc-sys: keep macOS' microphone and speaker agreeing on
+ one device or two
+
+AudioDeviceMac holds one flag for both sides and either side's init rewrites
+it, against whatever the other opened last. A microphone started before the
+speaker then moved to its device left playout silent, and the next microphone
+switch left the first one's IOProc running beside the second: twice the
+samples, two devices interleaved, slowed and broken speech at the far end.
+Refresh the idle side before an init, and restart the running side when the
+answer changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ webrtc-sys/include/livekit/adm_proxy.h |  28 +++
+ webrtc-sys/src/adm_proxy.cpp           | 231 +++++++++++++++++++++++--
+ 2 files changed, 245 insertions(+), 14 deletions(-)
+
+diff --git a/webrtc-sys/include/livekit/adm_proxy.h b/webrtc-sys/include/livekit/adm_proxy.h
+index f35ef0b3..fea79473 100644
+--- a/webrtc-sys/include/livekit/adm_proxy.h
++++ b/webrtc-sys/include/livekit/adm_proxy.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include <optional>
++#include <string>
+ #include <utility>
+ #include <variant>
+ 
+@@ -257,6 +258,24 @@ class AdmProxy : public webrtc::AudioDeviceModule {
+   // (ref_count > 0 && playout_enabled)
+   bool IsPlatformPlayoutActive() const RTC_RUN_ON(worker_thread_);
+ 
++  // Initialise one side of the platform ADM. On macOS these also keep its two
++  // sides agreeing on whether they share a device (see adm_proxy.cpp); on
++  // every other platform they only forward.
++  int32_t InitPlatformPlayout() RTC_RUN_ON(worker_thread_);
++  int32_t InitPlatformRecording() RTC_RUN_ON(worker_thread_);
++
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  // The AudioDeviceID a side would open now: the selected device, or the
++  // system default when none is selected or the selected one is gone.
++  uint32_t MacDeviceToOpen(bool input) RTC_RUN_ON(worker_thread_);
++  // Remember which device an index means now (index 0: the system default).
++  void MacRememberSelection(bool input, uint16_t index) RTC_RUN_ON(worker_thread_);
++  // Whether either side holds a device, so that asking the ADM about a mixer
++  // or a device could change what it believes about the other side.
++  bool MacEitherSideInitialized() const RTC_RUN_ON(worker_thread_);
++  int32_t MacInit(bool playout) RTC_RUN_ON(worker_thread_);
++#endif
++
+   // Returns the ADM to use for recording operations.
+   // Platform ADM when recording is enabled (ref_count > 0 && recording_enabled),
+   // nullptr otherwise (recording not available in synthetic mode).
+@@ -315,6 +334,15 @@ class AdmProxy : public webrtc::AudioDeviceModule {
+   // SetPlayoutDevice/SetRecordingDevice overloads, so an explicit index 0
+   // and a Windows default device type both survive the replay.
+   using DeviceSelection = std::variant<uint16_t, WindowsDeviceType>;
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  // The ids behind the selected indexes, because an index moves whenever a
++  // device is plugged or unplugged; empty means the system default. And what
++  // each initialised side opened, with the ADM's own one-device verdict.
++  std::string mac_selected_id_[2] RTC_GUARDED_BY(worker_thread_);
++  uint32_t mac_open_device_[2] RTC_GUARDED_BY(worker_thread_) = {0, 0};
++  bool mac_shared_device_ RTC_GUARDED_BY(worker_thread_) = false;
++#endif
++
+   std::optional<DeviceSelection> selected_playout_device_
+       RTC_GUARDED_BY(worker_thread_);
+   std::optional<DeviceSelection> selected_recording_device_
+diff --git a/webrtc-sys/src/adm_proxy.cpp b/webrtc-sys/src/adm_proxy.cpp
+index ebe7022c..031fee9a 100644
+--- a/webrtc-sys/src/adm_proxy.cpp
++++ b/webrtc-sys/src/adm_proxy.cpp
+@@ -22,6 +22,13 @@
+ #include "rtc_base/checks.h"
+ #include "rtc_base/logging.h"
+ 
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++#include <CoreAudio/CoreAudio.h>
++
++#include <cstdlib>
++#include <string>
++#endif
++
+ #if defined(__ANDROID__)
+ #include <jni.h>
+ #include "sdk/android/native_api/audio_device_module/audio_device_android.h"
+@@ -44,6 +51,28 @@ namespace livekit_ffi {
+ // already is for every two-input device. The fallback sticks in
+ // `_playChannels`/`_recChannels`, so it is asked for again before each init.
+ constexpr bool kMacAlwaysStereo = true;
++
++// Indexes into the per-side arrays.
++constexpr int kMacPlayout = 0;
++constexpr int kMacRecording = 1;
++
++namespace {
++
++AudioDeviceID MacDefaultDevice(bool input) {
++  AudioObjectPropertyAddress address = {
++      input ? kAudioHardwarePropertyDefaultInputDevice
++            : kAudioHardwarePropertyDefaultOutputDevice,
++      kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
++  AudioDeviceID id = kAudioDeviceUnknown;
++  UInt32 size = sizeof(id);
++  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0,
++                                 nullptr, &size, &id) != noErr) {
++    return kAudioDeviceUnknown;
++  }
++  return id;
++}
++
++}  // namespace
+ #endif
+ 
+ AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread)
+@@ -160,6 +189,9 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
+   // default role has already been through ConsoleRole.
+   if (selected_playout_device_.has_value()) {
+     if (auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++      MacRememberSelection(/*input=*/false, *index);
++#endif
+       platform_adm_->SetPlayoutDevice(*index);
+     } else {
+       platform_adm_->SetPlayoutDevice(
+@@ -175,6 +207,9 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
+ #endif
+   if (selected_recording_device_.has_value()) {
+     if (auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++      MacRememberSelection(/*input=*/true, *index);
++#endif
+       platform_adm_->SetRecordingDevice(*index);
+     } else {
+       platform_adm_->SetRecordingDevice(
+@@ -318,7 +353,7 @@ void AdmProxy::SwitchPlayoutMode() {
+       synthetic_adm_->StopPlayout();
+     }
+     if (platform_adm_) {
+-      platform_adm_->InitPlayout();
++      InitPlatformPlayout();
+       platform_adm_->StartPlayout();
+     }
+   } else {
+@@ -341,13 +376,155 @@ void AdmProxy::SwitchRecordingAdm() {
+   // Start if new ADM supports recording
+   auto* adm = RecordingAdm();
+   if (adm) {
+-    adm->InitRecording();
++    InitPlatformRecording();
+     adm->StartRecording();
+   } else {
+     recording_ = false;
+   }
+ }
+ 
++int32_t AdmProxy::InitPlatformPlayout() {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  return MacInit(/*playout=*/true);
++#else
++  return platform_adm_->InitPlayout();
++#endif
++}
++
++int32_t AdmProxy::InitPlatformRecording() {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  return MacInit(/*playout=*/false);
++#else
++  return platform_adm_->InitRecording();
++#endif
++}
++
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++void AdmProxy::MacRememberSelection(bool input, uint16_t index) {
++  char name[webrtc::kAdmMaxDeviceNameSize] = {0};
++  char id[webrtc::kAdmMaxGuidSize] = {0};
++  const bool known =
++      index > 0 && (input ? platform_adm_->RecordingDeviceName(index, name, id)
++                          : platform_adm_->PlayoutDeviceName(index, name, id)) == 0;
++  mac_selected_id_[input ? kMacRecording : kMacPlayout] = known ? id : "";
++}
++
++uint32_t AdmProxy::MacDeviceToOpen(bool input) {
++  const std::string& selected = mac_selected_id_[input ? kMacRecording : kMacPlayout];
++  if (!selected.empty()) {
++    const int16_t count =
++        input ? platform_adm_->RecordingDevices() : platform_adm_->PlayoutDevices();
++    // Index 0 is the system default's own entry.
++    for (int16_t i = 1; i < count; ++i) {
++      char name[webrtc::kAdmMaxDeviceNameSize] = {0};
++      char id[webrtc::kAdmMaxGuidSize] = {0};
++      const int32_t result = input ? platform_adm_->RecordingDeviceName(i, name, id)
++                                   : platform_adm_->PlayoutDeviceName(i, name, id);
++      if (result == 0 && selected == id) {
++        if (input) {
++          platform_adm_->SetRecordingDevice(static_cast<uint16_t>(i));
++        } else {
++          platform_adm_->SetPlayoutDevice(static_cast<uint16_t>(i));
++        }
++        return static_cast<uint32_t>(std::strtoul(id, nullptr, 10));
++      }
++    }
++    RTC_LOG(LS_WARNING) << "AdmProxy: selected " << (input ? "recording" : "playout")
++                        << " device is gone, using the system default";
++  }
++  if (input) {
++    platform_adm_->SetRecordingDevice(static_cast<uint16_t>(0));
++  } else {
++    platform_adm_->SetPlayoutDevice(static_cast<uint16_t>(0));
++  }
++  return MacDefaultDevice(input);
++}
++
++bool AdmProxy::MacEitherSideInitialized() const {
++  return platform_adm_ &&
++         (platform_adm_->PlayoutIsInitialized() || platform_adm_->RecordingIsInitialized());
++}
++
++// libwebrtc's AudioDeviceMac drives a microphone and a speaker that are the
++// same device with one IOProc, and two devices with one each. Which it is, is
++// a single flag for both sides (`_twoDevices`), and *either* side's init
++// rewrites it, comparing its own device with whatever the other side opened
++// last, however long ago. Nothing re-reads the side already running. So:
++//
++// - Recording that starts first compares the microphone with a stale speaker.
++//   When playout then opens the microphone's device the flag flips, and
++//   StartPlayout, seeing one device already recording, starts nothing: the
++//   call is silent.
++// - With the flag flipped under a running microphone, StopRecording takes the
++//   one-device branch, waits two seconds for an IOProc that is not there, and
++//   leaves the microphone's own running. The next microphone is started beside
++//   it and both fill one buffer: twice the samples, two devices interleaved.
++//   The far end hears speech broken up, at half speed, falling further behind.
++//
++// The rule kept here: while a side is initialised, the flag it was initialised
++// under stays true of it. The other side's stale device is refreshed before
++// the first init, and when an init would change the answer the running side is
++// stopped first, under the old answer, and started again under the new one.
++int32_t AdmProxy::MacInit(bool playout) {
++  webrtc::AudioDeviceModule& adm = *platform_adm_;
++  if (playout ? adm.PlayoutIsInitialized() : adm.RecordingIsInitialized()) {
++    return 0;
++  }
++  const int side = playout ? kMacPlayout : kMacRecording;
++  const int other = playout ? kMacRecording : kMacPlayout;
++  const uint32_t device = MacDeviceToOpen(/*input=*/!playout);
++
++  bool restart_other = false;
++  bool other_was_running = false;
++  if (playout ? adm.RecordingIsInitialized() : adm.PlayoutIsInitialized()) {
++    if ((device == mac_open_device_[other]) != mac_shared_device_) {
++      RTC_LOG(LS_INFO) << "AdmProxy: microphone and speaker "
++                       << (mac_shared_device_ ? "no longer share" : "now share")
++                       << " a device, restarting the "
++                       << (playout ? "microphone" : "speaker");
++      restart_other = true;
++      if (playout) {
++        other_was_running = adm.Recording();
++        adm.StopRecording();
++      } else {
++        other_was_running = adm.Playing();
++        adm.StopPlayout();
++      }
++    }
++  }
++  if (restart_other || !(playout ? adm.RecordingIsInitialized() : adm.PlayoutIsInitialized())) {
++    // The other side is idle: replace the device it remembers with the one it
++    // would open now, so the comparison this init makes is about today.
++    mac_open_device_[other] = MacDeviceToOpen(/*input=*/playout);
++    if (playout) {
++      adm.InitMicrophone();
++    } else {
++      adm.InitSpeaker();
++    }
++  }
++
++  if (playout) {
++    adm.SetStereoPlayout(kMacAlwaysStereo);
++  } else {
++    adm.SetStereoRecording(kMacAlwaysStereo);
++  }
++  const int32_t result = playout ? adm.InitPlayout() : adm.InitRecording();
++  mac_open_device_[side] = device;
++  mac_shared_device_ = device == mac_open_device_[other];
++
++  if (restart_other) {
++    if (playout) {
++      adm.SetStereoRecording(kMacAlwaysStereo);
++      if (adm.InitRecording() == 0 && other_was_running) adm.StartRecording();
++    } else {
++      adm.SetStereoPlayout(kMacAlwaysStereo);
++      if (adm.InitPlayout() == 0 && other_was_running) adm.StartPlayout();
++    }
++  }
++  return result;
++}
++#endif
++
+ // =============================================================================
+ // AudioDeviceModule Interface Implementation
+ // =============================================================================
+@@ -469,6 +646,9 @@ int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
+     RTC_DCHECK_RUN_ON(worker_thread_);
+     selected_playout_device_ = DeviceSelection(index);
+     if (platform_adm_) {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++      MacRememberSelection(/*input=*/false, index);
++#endif
+       return platform_adm_->SetPlayoutDevice(index);
+     }
+     return 0;
+@@ -492,6 +672,9 @@ int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
+     RTC_DCHECK_RUN_ON(worker_thread_);
+     selected_recording_device_ = DeviceSelection(index);
+     if (platform_adm_) {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++      MacRememberSelection(/*input=*/true, index);
++#endif
+       return platform_adm_->SetRecordingDevice(index);
+     }
+     return 0;
+@@ -519,6 +702,14 @@ int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType requested) {
+ int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
+   return RunOnWorker([this, available] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++    // AudioDeviceMac answers by initialising playout and stopping it again,
++    // which would rewrite what a running microphone relies on (MacInit).
++    if (MacEitherSideInitialized()) {
++      *available = true;
++      return 0;
++    }
++#endif
+     if (platform_adm_) {
+       return platform_adm_->PlayoutIsAvailable(available);
+     }
+@@ -531,12 +722,7 @@ int32_t AdmProxy::InitPlayout() {
+   return RunOnWorker([this] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
+     if (IsPlatformPlayoutActive()) {
+-#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+-      if (!platform_adm_->PlayoutIsInitialized()) {
+-        platform_adm_->SetStereoPlayout(kMacAlwaysStereo);
+-      }
+-#endif
+-      return platform_adm_->InitPlayout();
++      return InitPlatformPlayout();
+     }
+     // Synthetic mode
+     if (synthetic_adm_) {
+@@ -560,6 +746,12 @@ bool AdmProxy::PlayoutIsInitialized() const {
+ int32_t AdmProxy::RecordingIsAvailable(bool* available) {
+   return RunOnWorker([this, available] {
+     RTC_DCHECK_RUN_ON(worker_thread_);
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++    if (MacEitherSideInitialized()) {
++      *available = true;
++      return 0;
++    }
++#endif
+     if (platform_adm_) {
+       return platform_adm_->RecordingIsAvailable(available);
+     }
+@@ -577,12 +769,7 @@ int32_t AdmProxy::InitRecording() {
+       // Return success to avoid breaking WebRTC's initialization flow
+       return 0;
+     }
+-#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+-    if (adm == platform_adm_.get() && !platform_adm_->RecordingIsInitialized()) {
+-      platform_adm_->SetStereoRecording(kMacAlwaysStereo);
+-    }
+-#endif
+-    return adm->InitRecording();
++    return InitPlatformRecording();
+   });
+ }
+ 
+@@ -677,6 +864,14 @@ bool AdmProxy::Recording() const {
+ }
+ 
+ int32_t AdmProxy::InitSpeaker() {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  if (RunOnWorker([this] {
++        RTC_DCHECK_RUN_ON(worker_thread_);
++        return MacEitherSideInitialized();
++      })) {
++    return 0;  // Each side opens its own mixer; see MacInit.
++  }
++#endif
+   return WithPlatformAdm<int32_t>(0, [](webrtc::AudioDeviceModule& adm) {
+     return adm.InitSpeaker();
+   });
+@@ -689,6 +884,14 @@ bool AdmProxy::SpeakerIsInitialized() const {
+ }
+ 
+ int32_t AdmProxy::InitMicrophone() {
++#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
++  if (RunOnWorker([this] {
++        RTC_DCHECK_RUN_ON(worker_thread_);
++        return MacEitherSideInitialized();
++      })) {
++    return 0;
++  }
++#endif
+   return WithPlatformAdm<int32_t>(0, [](webrtc::AudioDeviceModule& adm) {
+     return adm.InitMicrophone();
+   });
+-- 
+2.55.0
+

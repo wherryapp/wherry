@@ -19,6 +19,7 @@ import { conversationTitle } from "../format";
 import { Avatar, Button, LockIcon, MicOffIcon, Select, VideoIcon } from "../kit";
 import { CallControls } from "./CallControls";
 import { CallPreview } from "./CallPreview";
+import { ownMediaChips } from "./own-media";
 import { previewTileOf, tilesDrawAbovePage } from "../../voice/rules";
 import { useIsDesktop } from "../viewport";
 import { listAudioDevices, onDeviceChange, supportsSpeakerSelection, type AudioDevices } from "../../voice/devices";
@@ -95,7 +96,8 @@ export function CallBar({
 
   // Somebody else's live source, if there is one: the thumbnail's subject
   // and, when the preference says `badge`, the thing being counted.
-  const preview = previewTileOf(state.participants);
+  const preview = previewTileOf(state.participants, state);
+  const ownMedia = ownMediaChips(state);
   const liveCount = state.participants.filter(
     (participant) => participant.screen || (participant.camera && !participant.cameraMuted),
   ).length;
@@ -211,7 +213,37 @@ export function CallBar({
           </button>
         )}
 
+        {/*
+          What of yours the call can see, in words, and pressable: the camera
+          button's own glyph was the only sign, and nobody saw it.
+        */}
+        {ownMedia.map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            onClick={onOpenCall}
+            aria-label={`Open the call — ${chip.label}`}
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-white px-2 py-1 text-xs font-medium text-neutral-900 ring-1 ring-neutral-200 transition hover:bg-neutral-100 dark:bg-neutral-900 dark:text-neutral-100 dark:ring-neutral-700 dark:hover:bg-neutral-800"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${chip.live ? "bg-red-600" : "bg-neutral-400"}`}
+            />
+            {chip.label}
+          </button>
+        ))}
+
         <div className="ml-auto flex items-center gap-3">
+          {/*
+            The way in, always, whoever is or is not showing something. The
+            title row opens the page too, but nothing about it says so, and a
+            native thumbnail cannot be pressed at all (CallPreview.tsx).
+          */}
+          {state.phase === "connected" && (
+            <Button size="sm" variant="secondary" onClick={onOpenCall} className="shrink-0">
+              Open call
+            </Button>
+          )}
           <CallControls onOpenDevices={() => setDevicesOpen((open) => !open)} />
         </div>
       </div>

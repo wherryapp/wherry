@@ -2820,7 +2820,12 @@ fn summarize_inbound(stats: &[RtcStats], out: &mut Value) {
     if let RtcStats::InboundRtp(s) = entry {
       out["bytesReceived"] = json!(s.inbound.bytes_received);
       out["audioEnergy"] = json!(s.inbound.total_audio_energy);
-      out["concealedSamples"] = json!(s.inbound.concealed_samples);
+      // Less the silent ones: a muted track sends nothing, and libwebrtc
+      // counts every sample of that silence as concealed. A call with
+      // somebody muted for most of it read 68.6 % (2026-12-22), which looked
+      // like a broken call and was not.
+      out["concealedSamples"] =
+        json!(s.inbound.concealed_samples.saturating_sub(s.inbound.silent_concealed_samples));
       // The denominator for a concealed share (the release log's hang-up
       // summary); the page reads only the fields it knows.
       out["samplesReceived"] = json!(s.inbound.total_samples_received);

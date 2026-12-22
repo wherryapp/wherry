@@ -972,6 +972,8 @@ async function maybeDevNoMic(params: URLSearchParams): Promise<void> {
  *   sub:<q>[,<q>…]     voice_set_video_subscription for the first peer's
  *                      camera, each quality with no await between them
  *                      (tile-bind's `burst` is `sub:off,low`)
+ *   mic:<id>           the Settings picker's mid-call switch to that capture
+ *   speaker:<id>       or playout device; an empty id is "Default"
  *   sample:<ms>,<n>    snapRows every <ms>, <n> times, posted as one entry
  */
 function maybeDevSteps(params: URLSearchParams): void {
@@ -1046,6 +1048,10 @@ function maybeDevSteps(params: URLSearchParams): void {
             }
             post({ ...at, identity });
           }
+        } else if (verb === "mic" || verb === "speaker") {
+          const { voice } = await import("./voice/session");
+          await (verb === "mic" ? voice.setMicDevice(arg || null) : voice.setSpeakerDevice(arg || null));
+          post({ ...at, error: voice.getState().error });
         } else if (verb === "sample") {
           const [every, count] = arg.split(",").map(Number);
           const samples: unknown[] = [];

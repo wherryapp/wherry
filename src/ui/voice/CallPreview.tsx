@@ -48,6 +48,8 @@ export function CallPreview({
     const node = element.current;
     if (!node) return;
     const detach = voice.attachVideo(identity, source, node, "bar");
+    // This device's own track is not a subscription (VideoTile.tsx).
+    if (identity === "self") return detach;
     // No IntersectionObserver here, unlike a tile: the bar is one row of
     // chrome that is either rendered or not, and a thumbnail that measured
     // itself would go dark behind the call page — which is exactly when it
@@ -59,6 +61,8 @@ export function CallPreview({
     };
   }, [identity, source]);
 
+  const own = identity === "self";
+  const video = `h-full w-full object-cover ${own && source === "camera" ? "scale-x-[-1]" : ""}`;
   const box =
     "relative h-9 w-16 shrink-0 overflow-hidden rounded bg-neutral-900 ring-1 ring-accent-400/60";
 
@@ -75,7 +79,7 @@ export function CallPreview({
         // who is in the call, and the title row opens it.
         aria-hidden="true"
       >
-        <video ref={element} muted playsInline autoPlay className="h-full w-full object-cover" />
+        <video ref={element} muted playsInline autoPlay className={video} />
       </div>
     );
   }
@@ -84,7 +88,7 @@ export function CallPreview({
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`Open the call — ${name} is showing their ${
+      aria-label={`Open the call — ${own ? "you are showing your" : `${name} is showing their`} ${
         source === "screen" ? "screen" : "camera"
       }`}
       className={`${box} transition hover:ring-accent-500 focus-visible:ring-2 focus-visible:ring-accent-500`}
@@ -97,7 +101,7 @@ export function CallPreview({
         muted
         playsInline
         autoPlay
-        className="h-full w-full object-cover"
+        className={video}
       />
       <span className="absolute bottom-0 left-0 right-0 bg-black/50 px-1 text-[0.5rem] leading-3 text-white">
         <span className="block truncate">{name}</span>

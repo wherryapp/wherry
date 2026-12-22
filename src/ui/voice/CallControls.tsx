@@ -12,7 +12,7 @@
 // button is gone (the call bar's own preview opens the page now) and this
 // row is only ever about what *this* device is doing.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { listVideoDevices } from "../../voice/devices";
 import { useVoice } from "../../voice/hooks";
@@ -83,6 +83,25 @@ function FlipCameraIcon() {
   );
 }
 
+/** A source of yours that is live: a filled button, not a tinted glyph, so
+ *  on and off differ at a glance and not only by a slash. */
+const LIVE =
+  "!rounded-full bg-accent-600 !text-white hover:bg-accent-700 hover:!text-white";
+
+/** The state in words under a button, on the call page, which has the room.
+ *  Hidden from a screen reader: the button's own label already says it. */
+function Captioned({ text, children }: { text: string | null; children: ReactNode }) {
+  if (text === null) return <>{children}</>;
+  return (
+    <span className="flex min-w-14 flex-col items-center gap-0.5">
+      {children}
+      <span aria-hidden="true" className="text-[0.625rem] leading-3 text-neutral-400">
+        {text}
+      </span>
+    </span>
+  );
+}
+
 export function CallControls({
   dark = false,
   onOpenDevices,
@@ -131,11 +150,12 @@ export function CallControls({
 
   return (
     <div
-      className={`flex items-center justify-center gap-2 ${
+      className={`flex justify-center gap-2 ${dark ? "items-start" : "items-center"} ${
         dark ? "border-t border-neutral-800 px-3 py-3" : ""
       }`}
     >
-      <IconButton
+      <Captioned text={dark ? (state.micMuted ? "Muted" : "Mic on") : null}>
+<IconButton
         label={state.micMuted ? "Unmute microphone" : "Mute microphone"}
         onClick={() => void voice.toggleMic()}
         aria-pressed={state.micMuted}
@@ -145,9 +165,11 @@ export function CallControls({
       >
         {state.micMuted ? <MicOffIcon /> : <MicIcon />}
       </IconButton>
+      </Captioned>
 
       {showsVideoButton(state, "camera") && (
-        <IconButton
+        <Captioned text={dark ? (state.camera.on ? (state.camera.paused ? "Paused" : "Camera on") : "Camera off") : null}>
+<IconButton
           label={state.camera.on ? "Turn camera off" : "Turn camera on"}
           // Where this transport cannot capture *this source*, the press
           // *is* the engine switch (rules.ts's videoNeedsSwitch); the
@@ -164,12 +186,13 @@ export function CallControls({
             cameraReason
               ? "cursor-not-allowed opacity-40"
               : state.camera.on
-                ? "text-accent-600 dark:text-accent-400"
+                ? LIVE
                 : tint
           }
         >
           {state.camera.on ? <VideoIcon /> : <VideoOffIcon />}
         </IconButton>
+      </Captioned>
       )}
 
       {showsFlip && (
@@ -183,7 +206,8 @@ export function CallControls({
       )}
 
       {showsVideoButton(state, "screen") && (
-        <IconButton
+        <Captioned text={dark ? (state.screen.on ? "Sharing" : "Share") : null}>
+<IconButton
           label={state.screen.on ? "Stop sharing screen" : "Share screen"}
           title={
             screenReason ?? (videoNeedsSwitch(state, "screen") ? VIDEO_SWITCH_NOTE : undefined)
@@ -195,12 +219,13 @@ export function CallControls({
             screenReason
               ? "cursor-not-allowed opacity-40"
               : state.screen.on
-                ? "text-accent-600 dark:text-accent-400"
+                ? LIVE
                 : tint
           }
         >
           <ScreenShareIcon />
         </IconButton>
+      </Captioned>
       )}
 
       {/* The size and frame rate for the next share, beside the button that
@@ -245,13 +270,15 @@ export function CallControls({
         </IconButton>
       )}
 
-      <IconButton
+      <Captioned text={dark ? (state.kind === "room" ? "Leave" : "Hang up") : null}>
+<IconButton
         label={state.kind === "room" ? "Leave room" : "Hang up"}
         onClick={() => void voice.leave()}
         className="rounded-full bg-red-600 !text-white hover:!text-white hover:bg-red-700"
       >
         <PhoneOffIcon />
       </IconButton>
+      </Captioned>
     </div>
   );
 }

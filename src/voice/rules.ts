@@ -715,6 +715,10 @@ export function paceSubscription(input: {
  * on *to be looked at*; otherwise the first camera. A paused camera does
  * not count -- the point of the preview is to say "there is something to
  * see", and a paused tile has nothing.
+ *
+ * With nobody else showing anything, your own: somebody sharing alone had no
+ * picture of it and nothing to press (the maintainer, 2026-12-22). `"self"` is
+ * the identity both transports draw this device's own tracks under.
  */
 export function previewTileOf(
   participants: readonly {
@@ -724,6 +728,7 @@ export function previewTileOf(
     cameraMuted: boolean;
     screen: boolean;
   }[],
+  own?: { camera: { on: boolean; paused: boolean }; screen: { on: boolean } },
 ): { identity: string; name: string; source: VideoSource } | null {
   const screen = participants.find((participant) => participant.screen);
   if (screen) return { identity: screen.identity, name: screen.name, source: "screen" };
@@ -731,6 +736,8 @@ export function previewTileOf(
     (participant) => participant.camera && !participant.cameraMuted,
   );
   if (camera) return { identity: camera.identity, name: camera.name, source: "camera" };
+  if (own?.screen.on) return { identity: "self", name: "You", source: "screen" };
+  if (own?.camera.on && !own.camera.paused) return { identity: "self", name: "You", source: "camera" };
   return null;
 }
 

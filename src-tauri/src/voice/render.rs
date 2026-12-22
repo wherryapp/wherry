@@ -40,7 +40,7 @@ use livekit::webrtc::video_track::RtcVideoTrack;
 use objc2::encode::{Encode, Encoding};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 use tauri::{AppHandle, Manager};
 
 use super::VoiceError;
@@ -303,6 +303,35 @@ unsafe fn webview_frame(content: *mut AnyObject) -> NSRect {
     }
   }
   msg_send![content, bounds]
+}
+
+/// Where the *page* is inside the content view: the web view's frame, less the
+/// strip at its top that the title bar covers.
+///
+/// On macOS 27 (read 2026-12-22 on Tauri 2.12) the web view runs up under the
+/// title bar and WebKit starts the page below it, so the page's y = 0 is not
+/// the view's top edge: `webview_frame` alone drew every tile one title bar,
+/// 32 points, too high -- over the window's own title in the call bar, over the
+/// header on the call page. AppKit's `safeAreaInsets` is that strip, and is
+/// zero where the content view stops below the title bar and in full screen.
+unsafe fn page_frame(content: *mut AnyObject) -> NSRect {
+  let mut frame = webview_frame(content);
+  let covered: f64 = {
+    let subviews: *mut AnyObject = msg_send![content, subviews];
+    let count: usize = msg_send![subviews, count];
+    let mut top = 0.0;
+    for index in 0..count {
+      let item: *mut AnyObject = msg_send![subviews, objectAtIndex: index];
+      if (*item).class().name().to_string_lossy().contains("WebView") {
+        let insets: NSEdgeInsets = msg_send![item, safeAreaInsets];
+        top = insets.top;
+        break;
+      }
+    }
+    top
+  };
+  frame.size.height = (frame.size.height - covered).max(0.0);
+  frame
 }
 
 /// Builds the container, the layer-hosting video view and the layer, hidden,
@@ -692,7 +721,7 @@ impl Tile {
       };
       let (container, video, layer) = views;
       let Some(content) = content_view() else { return };
-      let web = webview_frame(content);
+      let web = page_frame(content);
       // AppKit's origin is the bottom left of the content view; the page's
       // is the top left of the web view.
       let container_frame = NSRect::new(

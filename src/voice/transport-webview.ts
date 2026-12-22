@@ -795,7 +795,12 @@ export class WebviewTransport implements VoiceTransport {
           const stats = await track.getReceiverStats();
           bytesReceived = stats?.bytesReceived ?? null;
           audioEnergy = stats?.totalAudioEnergy ?? null;
-          concealedSamples = stats?.concealedSamples ?? null;
+          // Less the silent ones: a muted track's silence counts as
+          // concealed too, and would read as a broken call.
+          concealedSamples =
+            stats?.concealedSamples === undefined
+              ? null
+              : Math.max(0, stats.concealedSamples - (stats.silentConcealedSamples ?? 0));
         } catch {
           // As above.
         }
