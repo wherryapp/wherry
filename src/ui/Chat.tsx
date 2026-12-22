@@ -1302,12 +1302,14 @@ export function Chat({
                         {channelInfo.topic}
                       </span>
                     )}
-                    <Presence
-                      conversationId={selected}
-                      conversation={current}
-                    />
+                    {!departed && (
+                      <Presence
+                        conversationId={selected}
+                        conversation={current}
+                      />
+                    )}
                   </span>
-                  {features.voice && current && current.kind !== "channel" && (
+                  {features.voice && current && current.kind !== "channel" && !departed && (
                     <CallButton
                       conversation={current}
                       openCall={openCalls.get(current.id)}
@@ -1331,7 +1333,7 @@ export function Chat({
                       <PinIcon />
                     </IconButton>
                   )}
-                  {current && (
+                  {current && !departed && (
                     <IconButton
                       label={current.muted ? "Unmute conversation" : "Mute conversation"}
                       onClick={() => toggleMute(current.id, current.muted)}
@@ -1341,7 +1343,7 @@ export function Chat({
                       {current.muted ? <BellOffIcon /> : <BellIcon />}
                     </IconButton>
                   )}
-                  {current?.kind === "group" && (
+                  {current?.kind === "group" && !departed && (
                     <Button
                       variant="ghost"
                       onClick={() => setGroupDetailsFor(current.id)}
@@ -1392,7 +1394,7 @@ export function Chat({
                         }
                       : undefined
                   }
-                  canPost={!restricted}
+                  canPost={!restricted && !departed}
                   jumpTo={jumpTarget}
                   onJumped={() => setJumpTarget(null)}
                 />
@@ -1400,7 +1402,15 @@ export function Chat({
                   conversationId={selected}
                   conversation={current}
                 />
-                {restricted ? (
+                {departed ? (
+                  // Kept, because being removed does not take back what was
+                  // sent to you; but nothing sent from here can arrive.
+                  <div className="border-t border-neutral-200 p-3 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                    {current?.kind === "group"
+                      ? "You are no longer in this group. You can still read what was sent while you were."
+                      : "This conversation is no longer available. You can still read what was sent here."}
+                  </div>
+                ) : restricted ? (
                   <div className="border-t border-neutral-200 p-3 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
                     Only moderators can post in this channel.
                   </div>
