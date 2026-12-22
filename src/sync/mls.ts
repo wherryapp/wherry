@@ -17,6 +17,7 @@ import {
   fetchCommits,
   fetchGroupInfo,
   fetchRecipients,
+  fetchReconcileStates,
   fetchWelcomes,
   postCommit,
   postHistoryKeys,
@@ -24,7 +25,7 @@ import {
   putGroupInfo,
   ApiError,
 } from "../api/client";
-import type { RecipientsResponse } from "../api/types";
+import type { RecipientsResponse, ReconcileState } from "../api/types";
 import { decodeBase64, encodeBase64 } from "../api/base64";
 import { isServerReadable } from "../api/hub-class";
 import { E2EError, e2e } from "../crypto";
@@ -35,6 +36,7 @@ import {
 } from "../crypto/history";
 import { store } from "../store";
 import { planJoin, planReconcile, planWelcomeFailure } from "./join-plan";
+import { needsReconcile } from "./sweep-rules";
 
 // Replenishment: top up to TARGET when below LOW. Counted on the first tick
 // of a session, on the tick after any welcome arrives (a welcome is the
@@ -47,8 +49,10 @@ const KEY_PACKAGE_TARGET = 20;
 const KEY_PACKAGE_LOW = 10;
 const KEY_PACKAGE_RECHECK_MS = 15 * 60_000;
 
-// The sweep hits /recipients (and possibly /commits) once per conversation,
-// so it runs on the conversation-refresh cadence, not the poll cadence.
+// The sweep asks about every conversation at once (/reconcile-states) and
+// hits /recipients only for the ones with something to do. It still runs on
+// the conversation-refresh cadence, not the poll cadence: the answer is a
+// roster of every device this account shares a conversation with.
 const RECONCILE_INTERVAL_MS = 30_000;
 
 export type Identity = { userId: string; deviceId: string };
@@ -202,7 +206,8 @@ export class MlsSync {
 
     if (sweeping) {
       this.#lastReconcile = now;
-      for (const conversationId of plan.swept) {
+      const due = await this.#dueForReconcile(plan.swept, me, pending, signal);
+      for (const conversationId of due) {
         if (signal.aborted) break;
         await this.#reconcileOne(
           conversationId,
@@ -214,6 +219,60 @@ export class MlsSync {
     }
 
     return joined;
+  }
+
+  /**
+   * Which of the swept conversations have anything to reconcile, from one
+   * read. Never throws, like the pass it feeds.
+   *
+   * A 404 is a server from before the route: look at every conversation, as
+   * the sweep always did. Any other failure leaves the rest for the next
+   * sweep rather than spending a request per conversation on a server that
+   * just failed to answer one -- except what somebody is waiting to send.
+   */
+  async #dueForReconcile(
+    swept: readonly string[],
+    me: Identity,
+    pending: ReadonlySet<string>,
+    signal: AbortSignal,
+  ): Promise<readonly string[]> {
+    if (swept.length === 0) return swept;
+
+    let states: Map<string, ReconcileState>;
+    try {
+      const answer = await fetchReconcileStates({ signal });
+      states = new Map(
+        answer.states.map((state) => [state.conversationId, state]),
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return swept;
+      console.warn("mls sweep read failed", error);
+      return swept.filter((conversationId) => pending.has(conversationId));
+    }
+
+    const handshake = e2e.handshake!;
+    const due: string[] = [];
+    for (const conversationId of swept) {
+      if (signal.aborted) break;
+      try {
+        const localEpoch = await handshake.epoch(conversationId);
+        const roster =
+          localEpoch === null ? [] : await handshake.roster(conversationId);
+        const needed = needsReconcile({
+          localEpoch,
+          rosterDeviceIds: roster.map((entry) => entry.deviceId),
+          myDeviceId: me.deviceId,
+          state: states.get(conversationId),
+        });
+        if (needed) due.push(conversationId);
+      } catch (error) {
+        // State this device cannot read is exactly what the full pass must
+        // meet, with its own error handling.
+        console.warn("mls sweep check failed", conversationId, error);
+        due.push(conversationId);
+      }
+    }
+    return due;
   }
 
   /**

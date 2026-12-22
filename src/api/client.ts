@@ -20,6 +20,7 @@ import type {
   AccountKeysResponse,
   AccountKeysWire,
   ApiErrorCode,
+  ArchiveHead,
   ArchivePage,
   AuthResult,
   CommitEntry,
@@ -45,6 +46,7 @@ import type {
   UserProfile,
   UserStatus,
   RecipientsResponse,
+  ReconcileState,
   SendResult,
   WelcomeEntry,
   ChannelKind,
@@ -525,6 +527,16 @@ export function fetchArchive(
   );
 }
 
+/** Every readable hub channel's newest message id, in one read. */
+export function fetchArchiveHeads(
+  options: { signal?: AbortSignal } = {},
+): Promise<{ heads: ArchiveHead[] }> {
+  return request(
+    `${API}/archive/heads`,
+    options.signal ? { signal: options.signal } : {},
+  );
+}
+
 // ---------------------------------------------------------------------------
 // MLS delivery
 // ---------------------------------------------------------------------------
@@ -561,6 +573,20 @@ export function fetchRecipients(
 ): Promise<RecipientsResponse> {
   return request<RecipientsResponse>(
     `${API}/conversations/${conversationId}/recipients`,
+    options.signal ? { signal: options.signal } : {},
+  );
+}
+
+/**
+ * What the sweep needs to know about every encrypted conversation, in one
+ * read. Only for deciding which ones to look at: `fetchRecipients` is what a
+ * commit is built from.
+ */
+export function fetchReconcileStates(
+  options: { signal?: AbortSignal } = {},
+): Promise<{ states: ReconcileState[] }> {
+  return request(
+    `${API}/conversations/reconcile-states`,
     options.signal ? { signal: options.signal } : {},
   );
 }

@@ -24,6 +24,7 @@ import {
   ApiError,
   ackEnvelopes,
   fetchArchive,
+  fetchArchiveHeads,
   fetchEvents,
   fetchHealth,
   fetchHistoryKeys,
@@ -79,6 +80,7 @@ import {
 import { mlsEnabled, mlsSync, type Identity } from "./mls";
 import { SocketManager } from "./socket";
 import { settlePendingDecrypts } from "./pending-decrypt";
+import { channelHasNews, eventsNeedReading, type SeenEvents } from "./sweep-rules";
 import { isServerReadable } from "../api/hub-class";
 
 // ---------------------------------------------------------------------------
@@ -148,6 +150,12 @@ const FORWARD_SYNC_INTERVAL_MS = 30_000;
 // archive allowance. A readable channel's post can take this long to appear
 // while the socket is down; an envelope still comes on the next poll.
 const PUBLIC_SWEEP_INTERVAL_MS = 10_000;
+
+// How often every conversation's notice lines are read whatever the list says.
+// Between these only a changed `latestEventId` or a live call causes a read;
+// this is what picks up a person's new display name in old lines, and any
+// event whose id sorted below one already seen.
+const EVENTS_FULL_READ_MS = 60 * 60_000;
 
 // A public channel's first contact fetches this many newest messages, not
 // the backlog -- the hydration-depth decision in docs/prompts/hubs-plan.md.
@@ -498,6 +506,10 @@ export class SyncEngine {
   #lastHistoryKeyRefresh = 0;
   #lastPublicSweep = 0;
   /** A wake (or the reconnect drain) arrived since the last readable sweep. */
+  /** Per conversation, what the last read of its notice lines left behind. */
+  #seenEvents = new Map<string, SeenEvents>();
+  /** When every conversation's notice lines were last read; 0 is never. */
+  #lastFullEventRead = 0;
   #publicWake = false;
   /**
    * The conversation ids the server's last list answered with, or null
@@ -556,6 +568,8 @@ export class SyncEngine {
     this.#lastPublicSweep = 0;
     this.#publicWake = false;
     this.#listedConversations = null;
+    this.#seenEvents.clear();
+    this.#lastFullEventRead = 0;
     this.#forwardSyncAttempts.clear();
     this.#lastTypingSent.clear();
     this.#pokePending = false;
@@ -1485,6 +1499,15 @@ export class SyncEngine {
     for (const hub of hubs) {
       try {
         const watermark = state[hub.id]?.latest;
+        // Nothing newer than what this device has acted on. Undefined is an
+        // older server, or a hub never looked at: both go and look.
+        if (
+          watermark !== undefined &&
+          hub.latestEventId !== undefined &&
+          hub.latestEventId === watermark
+        ) {
+          continue;
+        }
         const page = await fetchHubEvents({ hubId: hub.id });
         const newest = page.events[0]?.id ?? null;
 
@@ -1662,7 +1685,7 @@ export class SyncEngine {
    * One channel's trouble is logged and skipped, the #refreshEvents
    * tolerance: the poll loop must not back off because one hub hiccuped.
    *
-   * Paced, unlike the inbox drain it sits beside, because it costs a request
+   * Paced, unlike the inbox drain it sits beside, because it can cost a request
    * per channel rather than one: a full pass runs after a wake or once per
    * PUBLIC_SWEEP_INTERVAL_MS, and between those only a channel with no
    * watermark yet is fetched, so a hub just joined fills at once.
@@ -1696,9 +1719,37 @@ export class SyncEngine {
       this.#lastPublicSweep = now;
     }
 
+    // A wake does not say which channel moved, so with more than one to
+    // follow, ask once which are worth reading. Best effort: without an
+    // answer (an older server, a failed read) every channel is read, as
+    // before.
+    let heads: Map<string, string | null> | null = null;
+    const followed = channels.filter((channel) => state[channel.id] !== undefined);
+    if (due && followed.length > 1) {
+      try {
+        const answer = await fetchArchiveHeads({ signal });
+        heads = new Map(
+          answer.heads.map((head) => [head.conversationId, head.latestMessageId]),
+        );
+      } catch (error) {
+        if (isUnauthorized(error)) throw error;
+        if (!(error instanceof ApiError && error.status === 404)) {
+          console.warn("channel heads read failed", error);
+        }
+      }
+    }
+
     for (const channel of channels) {
       if (signal.aborted) return;
-      if (!due && state[channel.id] !== undefined) continue;
+      const known = state[channel.id];
+      if (!due && known !== undefined) continue;
+      if (
+        heads !== null &&
+        known !== undefined &&
+        !channelHasNews(known.latest, heads.get(channel.id))
+      ) {
+        continue;
+      }
 
       try {
         let latest = state[channel.id]?.latest ?? null;
@@ -2097,20 +2148,35 @@ export class SyncEngine {
    * the poll cadence -- they change exactly as often as membership does.
    *
    * Direct conversations never have any (only a group can be renamed or have
-   * members added), so this only ever calls out for groups. Always fetches
-   * the newest page rather than tracking a per-conversation cursor: notices
-   * are rare, `putEvents` upserts on id, and the newest EVENTS_DEFAULT_LIMIT
-   * comfortably covers a group's entire membership history in practice.
+   * members added), so this only ever calls out for groups, and only for one
+   * whose lines may have changed (`eventsNeedReading`). Fetches the newest
+   * page rather than tracking a per-conversation cursor: notices are rare,
+   * `putEvents` upserts on id, and the newest EVENTS_DEFAULT_LIMIT comfortably
+   * covers a group's entire membership history in practice.
    */
   async #refreshEvents(
-    conversations: readonly { id: string; kind: string }[],
+    conversations: readonly {
+      id: string;
+      kind: string;
+      latestEventId?: string | null;
+    }[],
     signal: AbortSignal,
   ): Promise<void> {
+    const now = Date.now();
+    const full = now - this.#lastFullEventRead >= EVENTS_FULL_READ_MS;
+    if (full) {
+      this.#lastFullEventRead = now;
+      this.#seenEvents.clear();
+    }
     for (const conversation of conversations) {
       if (signal.aborted) return;
       // Channels rename like groups do (the hub service writes the same
       // notice row), so they get the same sweep.
       if (conversation.kind !== "group" && conversation.kind !== "channel") {
+        continue;
+      }
+      const latest = conversation.latestEventId;
+      if (!eventsNeedReading(latest, this.#seenEvents.get(conversation.id))) {
         continue;
       }
       try {
@@ -2133,6 +2199,17 @@ export class SyncEngine {
             createdAt: event.createdAt,
           })),
         );
+        // After the write, so a failed one is read again. The list's id, not
+        // the page's: an event landing between the two is then read twice
+        // rather than missed.
+        if (latest !== undefined) {
+          this.#seenEvents.set(conversation.id, {
+            latest,
+            liveCall: page.events.some(
+              (event) => event.call != null && event.call.endedAt === null,
+            ),
+          });
+        }
       } catch (error) {
         // One conversation's trouble must not stop the sweep, the same
         // tolerance mlsSync.tick has for a single reconcile failing.

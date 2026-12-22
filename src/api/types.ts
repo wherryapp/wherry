@@ -147,6 +147,26 @@ export type RecipientsResponse = {
   }[];
 };
 
+/**
+ * One row of GET /conversations/reconcile-states: enough of
+ * RecipientsResponse to tell whether a sweep has anything to do, for every
+ * encrypted conversation at once. Never something to commit from.
+ */
+export type ReconcileState = {
+  conversationId: string;
+  epoch: number;
+  groupInfoEpoch: number | null;
+  historyKeyStale: boolean;
+  /** Every unrevoked device of every current member. */
+  deviceIds: string[];
+};
+
+/** One row of GET /archive/heads: a readable channel's newest message. */
+export type ArchiveHead = {
+  conversationId: string;
+  latestMessageId: string | null;
+};
+
 /** One row of GET /conversations/:id/commits. */
 export type CommitEntry = {
   epoch: number;
@@ -240,6 +260,11 @@ export type Conversation = {
    * else's state.
    */
   muted: boolean;
+  /**
+   * The newest notice line, or null for none. On the list read only, and
+   * absent from an older server: undefined means "unknown, go and look".
+   */
+  latestEventId?: string | null;
 };
 
 export type ConversationEventKind =
@@ -435,6 +460,9 @@ export type HubSummary = {
    */
   sortOrder?: number | null;
   memberCount: number;
+  /** The hub's newest event, or null for none; absent from an older server
+   *  or a summary stored by an older build ("unknown, go and look"). */
+  latestEventId?: string | null;
   /** In display order; empty for a hub that has never made one. */
   categories: HubCategory[];
   channels: HubChannel[];
