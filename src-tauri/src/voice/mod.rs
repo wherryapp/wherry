@@ -1333,7 +1333,7 @@ async fn pump(
       // Its cryptor is new and on slot 0, where the call's first key lives;
       // the call is on another, and a browser holds nothing at 0. Unwalked,
       // everybody else hears silence while both ends read connected and
-      // unmuted, until the next key change (rig, 2026-12-22: 3 of 3 with a
+      // unmuted, until the next key change (rig, 2026-12-22: 2 of 2 with a
       // stopped share's sound parked). It went unseen because the peer's own
       // `TrackSubscribed` usually lands after this and walks it by luck.
       //
