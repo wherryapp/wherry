@@ -29,6 +29,7 @@ import type {
   ChannelPosting,
   EventsPage,
   HistoryKeyEntry,
+  LostHistoryKeyEntry,
   HubChannel,
   HubCategory,
   HubDetail,
@@ -642,11 +643,27 @@ export function postCommit(input: {
  */
 export function fetchHistoryKeys(
   options: { signal?: AbortSignal } = {},
-): Promise<{ keys: HistoryKeyEntry[] }> {
-  return request<{ keys: HistoryKeyEntry[] }>(
+): Promise<{ keys: HistoryKeyEntry[]; lost?: LostHistoryKeyEntry[] }> {
+  return request<{ keys: HistoryKeyEntry[]; lost?: LostHistoryKeyEntry[] }>(
     `${API}/history-keys`,
     options.signal ? { signal: options.signal } : {},
   );
+}
+
+/**
+ * Hand over a key this device lost a rotation race with. The server keeps the
+ * copies for people who hold the generation's real key and drops the rest.
+ */
+export function postLostHistoryKey(input: {
+  conversationId: string;
+  generation: number;
+  keys: { userId: string; wrappedKey: string }[];
+}): Promise<{ stored: number }> {
+  const { conversationId, ...body } = input;
+  return request(`${API}/conversations/${conversationId}/lost-history-keys`, {
+    method: "POST",
+    body,
+  });
 }
 
 /**

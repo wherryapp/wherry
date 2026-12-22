@@ -21,6 +21,7 @@ import {
   fetchWelcomes,
   postCommit,
   postHistoryKeys,
+  postLostHistoryKey,
   publishKeyPackages,
   putGroupInfo,
   ApiError,
@@ -30,9 +31,12 @@ import { decodeBase64, encodeBase64 } from "../api/base64";
 import { isServerReadable } from "../api/hub-class";
 import { E2EError, e2e } from "../crypto";
 import {
+  lostKeysToOffer,
+  markLostKeyOffered,
   mintBackfill,
   mintRotation,
   saveRotatedKey,
+  sealKeyTo,
 } from "../crypto/history";
 import { store } from "../store";
 import { planJoin, planReconcile, planWelcomeFailure } from "./join-plan";
@@ -157,6 +161,7 @@ export class MlsSync {
     this.#goneConversations.clear();
     this.#notedCommits.clear();
     this.#wantedGroups.clear();
+    this.#lostKeysRefused.clear();
   }
 
   /**
@@ -687,6 +692,55 @@ export class MlsSync {
     }
 
     await saveRotatedKey(conversationId, generation, key);
+  }
+
+  /** Lost keys whose offer failed this session; a restart asks again. */
+  #lostKeysRefused = new Set<string>();
+
+  /**
+   * Hands over any key this device lost a rotation race with, so that what it
+   * sealed meanwhile can be read by the people it was sent to, this account's
+   * own later devices included (server migration 0040). Nearly always there
+   * is none, and this costs one local read.
+   *
+   * Never throws: it repairs the past, and must not hold up the present.
+   */
+  async offerLostKeys(signal: AbortSignal): Promise<void> {
+    try {
+      for (const lost of await lostKeysToOffer()) {
+        if (signal.aborted) return;
+        const id = `${lost.conversationId}:${lost.generation}`;
+        if (this.#lostKeysRefused.has(id)) continue;
+        try {
+          const recipients = await fetchRecipients(lost.conversationId, { signal });
+          const keys = await sealKeyTo(
+            lost.key,
+            recipients.members
+              .filter((member) => member.accountPublicKey !== null)
+              .map((member) => ({
+                userId: member.userId,
+                publicKey: decodeBase64(member.accountPublicKey!),
+              })),
+          );
+          await postLostHistoryKey({
+            conversationId: lost.conversationId,
+            generation: lost.generation,
+            keys: keys.map((entry) => ({
+              userId: entry.userId,
+              wrappedKey: encodeBase64(entry.wrappedKey),
+            })),
+          });
+          await markLostKeyOffered(lost.conversationId, lost.generation);
+        } catch (error) {
+          // A server from before the route, a conversation since left, no
+          // network. The key stays here either way.
+          this.#lostKeysRefused.add(id);
+          console.warn("a lost history key was not handed over", lost.conversationId, error);
+        }
+      }
+    } catch (error) {
+      console.warn("lost history keys were not read", error);
+    }
   }
 
   /**

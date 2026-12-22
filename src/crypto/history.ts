@@ -22,6 +22,12 @@ import {
 import {
   historyKeyId,
   listHistoryKeyIds,
+  listLostHistoryKeyIds,
+  listSupersededHistoryKeys,
+  loadOfferedLostKeys,
+  lostKeyId,
+  saveLostHistoryKey,
+  saveOfferedLostKeys,
   loadAccountKeypair,
   loadCheckedHistoryKeys,
   loadHistoryKey,
@@ -192,4 +198,69 @@ export async function mintBackfill(
     });
   }
   return batches;
+}
+
+export type WrappedLostKey = WrappedHistoryKey & {
+  /** The device that minted it. */
+  deviceId: string;
+};
+
+/**
+ * Unwraps the lost keys other devices have offered (migration 0040), and
+ * answers the conversations whose history is worth reading again: rows that
+ * would not open may now.
+ *
+ * A key offered by this device is skipped, since it holds the original.
+ */
+export async function ingestLostKeys(
+  entries: readonly WrappedLostKey[],
+  myDeviceId: string,
+): Promise<{ conversationId: string; generation: number }[]> {
+  if (entries.length === 0) return [];
+  const keypair = await loadAccountKeypair();
+  if (!keypair) return [];
+  const held = await listLostHistoryKeyIds();
+  const fresh: { conversationId: string; generation: number }[] = [];
+  for (const entry of entries) {
+    if (entry.deviceId === myDeviceId || held.has(lostKeyId(entry))) continue;
+    try {
+      const key = await openArchive(keypair.privateKey, entry.wrappedKey);
+      if (key.length !== HISTORY_KEY_BYTES) continue;
+      await saveLostHistoryKey(entry, key);
+      fresh.push({ conversationId: entry.conversationId, generation: entry.generation });
+    } catch (error) {
+      if (!(error instanceof KeysError)) throw error;
+      console.warn("a lost history key could not be unwrapped", entry.conversationId, error.code);
+    }
+  }
+  return fresh;
+}
+
+/** The lost keys this device holds and has not handed over yet. */
+export async function lostKeysToOffer(): Promise<
+  { conversationId: string; generation: number; key: Uint8Array }[]
+> {
+  const mine = await listSupersededHistoryKeys();
+  if (mine.length === 0) return [];
+  const offered = await loadOfferedLostKeys();
+  return mine.filter((entry) => !offered.has(historyKeyId(entry.conversationId, entry.generation)));
+}
+
+export async function markLostKeyOffered(conversationId: string, generation: number): Promise<void> {
+  const offered = await loadOfferedLostKeys();
+  offered.add(historyKeyId(conversationId, generation));
+  await saveOfferedLostKeys(offered);
+}
+
+/** Seals one key to each recipient, the shape every key post takes. */
+export async function sealKeyTo(
+  key: Uint8Array,
+  recipients: readonly HistoryKeyRecipient[],
+): Promise<WrappedForUser[]> {
+  return await Promise.all(
+    recipients.map(async (recipient) => ({
+      userId: recipient.userId,
+      wrappedKey: await sealForUser(recipient.publicKey, key),
+    })),
+  );
 }

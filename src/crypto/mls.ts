@@ -75,7 +75,7 @@ import {
   loadAccountKeypair,
   loadGroup,
   loadHistoryKey,
-  loadSupersededHistoryKey,
+  loadOtherHistoryKeys,
   loadMlsIdentity,
   saveGroup,
   saveKeyPackages,
@@ -768,13 +768,20 @@ export class MlsE2EProvider implements E2EProvider {
       try {
         return await openWithHistoryKey(key, input.payload);
       } catch (error) {
-        // Sealed by this device while it held a key that had lost its race.
-        const own = await loadSupersededHistoryKey(
+        // Sealed by a device that had lost the race for this generation's key
+        // and did not know it. Tried only here, so nothing else changes: a row
+        // the real key opens never meets these.
+        for (const other of await loadOtherHistoryKeys(
           input.conversationId,
           input.keyGeneration,
-        );
-        if (!own) throw error;
-        return await openWithHistoryKey(own, input.payload);
+        )) {
+          try {
+            return await openWithHistoryKey(other, input.payload);
+          } catch {
+            // Not that one either.
+          }
+        }
+        throw error;
       }
     }
     if (input.protocolVersion !== PROTOCOL_MLS) {

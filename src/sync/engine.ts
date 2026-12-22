@@ -51,7 +51,7 @@ import type { ArchiveEntry, HubSummary, InboxEnvelope } from "../api/types";
 import { e2e, E2EError } from "../crypto";
 import { PROTOCOL_PUBLIC } from "../crypto/provider";
 import { KeysError } from "../crypto/keys";
-import { ingestWrappedKeys } from "../crypto/history";
+import { ingestLostKeys, ingestWrappedKeys } from "../crypto/history";
 import { BlobCryptoError, openAttachmentBytes } from "../crypto/blob";
 import { store } from "../store";
 import {
@@ -2459,7 +2459,7 @@ export class SyncEngine {
     }
     if (signal.aborted) return;
 
-    const { keys } = await fetchHistoryKeys({ signal });
+    const { keys, lost } = await fetchHistoryKeys({ signal });
     this.#lastHistoryKeyRefresh = now;
 
     const fresh = await ingestWrappedKeys(
@@ -2469,6 +2469,22 @@ export class SyncEngine {
         wrappedKey: decodeBase64(key.wrappedKey),
       })),
     );
+    const session = loadSession();
+    if (session) {
+      fresh.push(
+        ...(await ingestLostKeys(
+          (lost ?? []).map((key) => ({
+            conversationId: key.conversationId,
+            generation: key.generation,
+            deviceId: key.deviceId,
+            wrappedKey: decodeBase64(key.wrappedKey),
+          })),
+          session.device.id,
+        )),
+      );
+    }
+    // After the ingest, which is what finds a key to hand over.
+    await mlsSync.offerLostKeys(signal);
     if (fresh.length === 0) return;
 
     // Any newly-held generation restarts its conversation's walk from the

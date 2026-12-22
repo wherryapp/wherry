@@ -48,6 +48,8 @@ const ACCOUNT_PUBLIC_KEY = "accountPublicKey";
 const MLS_IDENTITY = "mlsIdentity";
 const HISTORY_KEYS_CHECKED = "historyKeysChecked";
 const SUPERSEDED_PREFIX = "supersededHistoryKey:";
+const LOST_PREFIX = "lostHistoryKey:";
+const LOST_KEYS_OFFERED = "lostHistoryKeysOffered";
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -378,17 +380,85 @@ export async function replaceHistoryKey(
   await tx.done;
 }
 
-/** The key this device used for a generation before learning the real one. */
-export async function loadSupersededHistoryKey(
+/** Keys this device minted, lost with, and still keeps (`replaceHistoryKey`). */
+export async function listSupersededHistoryKeys(): Promise<
+  { conversationId: string; generation: number; key: Uint8Array }[]
+> {
+  const database = await db();
+  const tx = database.transaction(SECRETS, "readonly");
+  const range = prefixRange(SUPERSEDED_PREFIX);
+  const [names, keys] = await Promise.all([
+    tx.store.getAllKeys(range) as Promise<string[]>,
+    tx.store.getAll(range) as Promise<Uint8Array[]>,
+  ]);
+  await tx.done;
+  return names.map((name, index) => {
+    const id = name.slice(SUPERSEDED_PREFIX.length);
+    const colon = id.lastIndexOf(":");
+    return {
+      conversationId: id.slice(0, colon),
+      generation: Number(id.slice(colon + 1)),
+      key: keys[index]!,
+    };
+  });
+}
+
+/** Which of those have been handed to the server (`historyKeyId` strings). */
+export async function loadOfferedLostKeys(): Promise<Set<string>> {
+  const database = await db();
+  const ids = (await database.get(SECRETS, LOST_KEYS_OFFERED)) as string[] | undefined;
+  return new Set(ids ?? []);
+}
+
+export async function saveOfferedLostKeys(ids: ReadonlySet<string>): Promise<void> {
+  const database = await db();
+  await database.put(SECRETS, [...ids], LOST_KEYS_OFFERED);
+}
+
+/** A key another device lost with, named by the device: see 0040. */
+export async function saveLostHistoryKey(
+  entry: { conversationId: string; generation: number; deviceId: string },
+  key: Uint8Array,
+): Promise<void> {
+  const database = await db();
+  await database.put(SECRETS, key, LOST_PREFIX + lostKeyId(entry));
+}
+
+export async function listLostHistoryKeyIds(): Promise<Set<string>> {
+  const database = await db();
+  const names = (await database.getAllKeys(SECRETS, prefixRange(LOST_PREFIX))) as string[];
+  return new Set(names.map((name) => name.slice(LOST_PREFIX.length)));
+}
+
+/**
+ * Every other key worth trying on a row of this generation that the real one
+ * does not open: the one this device lost with, and any others have offered.
+ */
+export async function loadOtherHistoryKeys(
   conversationId: string,
   generation: number,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array[]> {
   const database = await db();
-  const key = (await database.get(
-    SECRETS,
-    SUPERSEDED_PREFIX + historyKeyId(conversationId, generation),
-  )) as Uint8Array | undefined;
-  return key ?? null;
+  const id = historyKeyId(conversationId, generation);
+  const tx = database.transaction(SECRETS, "readonly");
+  const [own, lost] = await Promise.all([
+    tx.store.get(SUPERSEDED_PREFIX + id) as Promise<Uint8Array | undefined>,
+    tx.store.getAll(prefixRange(`${LOST_PREFIX}${id}:`)) as Promise<Uint8Array[]>,
+  ]);
+  await tx.done;
+  return own ? [own, ...lost] : lost;
+}
+
+export function lostKeyId(entry: {
+  conversationId: string;
+  generation: number;
+  deviceId: string;
+}): string {
+  return `${historyKeyId(entry.conversationId, entry.generation)}:${entry.deviceId}`;
+}
+
+function prefixRange(prefix: string): IDBKeyRange {
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
 export function historyKeyId(conversationId: string, generation: number): string {
@@ -407,9 +477,9 @@ export async function clearHistoryKeys(): Promise<void> {
   await tx.objectStore(HISTORY_KEYS).clear();
   const secrets = tx.objectStore(SECRETS);
   await secrets.delete(HISTORY_KEYS_CHECKED);
-  await secrets.delete(
-    IDBKeyRange.bound(SUPERSEDED_PREFIX, `${SUPERSEDED_PREFIX}\uffff`),
-  );
+  await secrets.delete(LOST_KEYS_OFFERED);
+  await secrets.delete(prefixRange(SUPERSEDED_PREFIX));
+  await secrets.delete(prefixRange(LOST_PREFIX));
   await tx.done;
 }
 

@@ -366,6 +366,10 @@ export type ArchiveEntry = {
 };
 
 /** One row of GET /history-keys: a wrapped key addressed to this user. */
+/** A key some device lost a rotation race with, offered so that what it
+ *  sealed can be read (server migration 0040). */
+export type LostHistoryKeyEntry = HistoryKeyEntry & { deviceId: string };
+
 export type HistoryKeyEntry = {
   conversationId: string;
   generation: number;
