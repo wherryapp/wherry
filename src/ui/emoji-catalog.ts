@@ -16,6 +16,7 @@ export interface CompactEmoji {
   group?: number;
   order?: number;
   unicode: string;
+  hexcode?: string;
   label: string;
   tags?: string[];
   skins?: { unicode: string }[];
@@ -61,13 +62,33 @@ function uniformTones(skins: readonly { unicode: string }[]): string[] | null {
   return tones;
 }
 
-export function trimCatalog(source: readonly CompactEmoji[]): EmojiRow[] {
+/**
+ * The newest Emoji version offered. Later ones draw as an empty box on systems
+ * a year or two old, the sender's or the reader's: "cracking face" (18) had no
+ * picture on this project's own macOS 27.
+ */
+const NEWEST_VERSION = 16;
+
+/** The hexcodes too new to offer, from emojibase's versions/emoji.json. */
+export function tooNew(versions: Readonly<Record<string, readonly string[]>>): Set<string> {
+  return new Set(
+    Object.entries(versions).flatMap(([version, codes]) =>
+      Number(version) > NEWEST_VERSION ? codes : [],
+    ),
+  );
+}
+
+export function trimCatalog(
+  source: readonly CompactEmoji[],
+  skip: ReadonlySet<string> = new Set(),
+): EmojiRow[] {
   return source
     .filter(
       (entry) =>
         // No group: the regional-indicator letters.
         entry.group !== undefined &&
         entry.group !== COMPONENT_GROUP &&
+        !(entry.hexcode !== undefined && skip.has(entry.hexcode)) &&
         entry.unicode.length <= MAX_REACTION_UNITS,
     )
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))

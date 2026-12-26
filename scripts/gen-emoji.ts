@@ -3,10 +3,14 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { trimCatalog, type CompactEmoji } from "../src/ui/emoji-catalog";
+import { tooNew, trimCatalog, type CompactEmoji } from "../src/ui/emoji-catalog";
 
-const source = createRequire(import.meta.url).resolve("emojibase-data/en/compact.json");
-const rows = trimCatalog(JSON.parse(readFileSync(source, "utf8")) as CompactEmoji[]);
+const read = (path: string): unknown =>
+  JSON.parse(readFileSync(createRequire(import.meta.url).resolve(`emojibase-data/${path}`), "utf8"));
+const rows = trimCatalog(
+  read("en/compact.json") as CompactEmoji[],
+  tooNew(read("versions/emoji.json") as Record<string, string[]>),
+);
 writeFileSync(
   new URL("../src/ui/emoji-data.json", import.meta.url),
   `${JSON.stringify(rows)}\n`,

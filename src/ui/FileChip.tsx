@@ -84,7 +84,7 @@ export function FileChip({
   );
 
   const shell =
-    "flex w-full max-w-xs items-center gap-3 rounded-lg border border-neutral-300 bg-white/60 p-2 text-left dark:border-neutral-600 dark:bg-neutral-800/60";
+    "flex w-full max-w-xs items-center gap-3 rounded-lg border border-neutral-300 bg-white/60 p-2 text-left text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-100";
 
   return (
     <span className="block">

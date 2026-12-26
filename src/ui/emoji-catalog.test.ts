@@ -12,6 +12,7 @@ import {
   parseTone,
   RECENT_CAP,
   searchEmoji,
+  tooNew,
   trimCatalog,
   withTone,
   type CompactEmoji,
@@ -25,9 +26,11 @@ const rows = JSON.parse(
 const all = rows.flatMap((row) => [row[1], ...(row[4] ?? [])]);
 
 test("the committed catalogue is what the package trims to", () => {
-  const source = createRequire(import.meta.url).resolve("emojibase-data/en/compact.json");
-  const compact = JSON.parse(readFileSync(source, "utf8")) as CompactEmoji[];
-  assert.deepEqual(rows, trimCatalog(compact), "run pnpm gen:emoji");
+  const read = (path: string): unknown =>
+    JSON.parse(readFileSync(createRequire(import.meta.url).resolve(`emojibase-data/${path}`), "utf8"));
+  const skip = tooNew(read("versions/emoji.json") as Record<string, string[]>);
+  assert.deepEqual(rows, trimCatalog(read("en/compact.json") as CompactEmoji[], skip), "run pnpm gen:emoji");
+  assert.ok(!rows.some((row) => row[2] === "cracking face"));
 });
 
 test("every emoji offered survives the round trip as a reaction", () => {
