@@ -40,6 +40,8 @@ mod voice;
 // The release log and its two Settings commands (desktop only; shell_log.rs).
 #[cfg(desktop)]
 mod shell_log;
+// Every shell: the sender's device is what fetches a link preview.
+mod link_preview;
 
 // iOS only until N2: libwebrtc's Android audio needs the JVM and the app
 // context handed to it before the first factory, and `libwebrtc.jar` on the
@@ -215,7 +217,12 @@ pub fn run() {
   // list, and the voice commands exist only where the media crate does.
   #[cfg(all(mobile, not(feature = "phone-media")))]
   let builder =
-    builder.invoke_handler(tauri::generate_handler![vault_get, vault_set, vault_delete]);
+    builder.invoke_handler(tauri::generate_handler![
+      vault_get,
+      vault_set,
+      vault_delete,
+      link_preview::link_preview_fetch,
+    ]);
   // A phone with the engine: the audio commands only. Video, screen capture
   // and tile rendering are not compiled here, and `voice_probe` says so
   // (`video`, `screenCapture` and `videoRender` all false), so the page never
@@ -225,6 +232,7 @@ pub fn run() {
     vault_get,
     vault_set,
     vault_delete,
+    link_preview::link_preview_fetch,
     voice::voice_probe,
     voice::voice_devices,
     voice::voice_connect,
@@ -244,6 +252,7 @@ pub fn run() {
     vault_get,
     vault_set,
     vault_delete,
+    link_preview::link_preview_fetch,
     voice::voice_probe,
     voice::voice_devices,
     voice::voice_connect,

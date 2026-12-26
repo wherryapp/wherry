@@ -14,6 +14,7 @@ import {
   encodeContent,
   encodeOp,
   isMessageOp,
+  toLinkPreview,
 } from "./payload.ts";
 
 function structured(json: object): Uint8Array {
@@ -279,4 +280,62 @@ test("a ref is rebuilt, so nothing the sender added rides along", () => {
   assert.deepEqual(refsOf([{ ...base, extra: "x", __proto__: { y: 1 } }]), [
     base,
   ]);
+});
+
+const preview = {
+  url: "https://example.com/a",
+  title: "A page",
+  description: "About it",
+  siteName: "Example",
+  image: { id: "p1", mediaType: "image/jpeg", byteSize: 9, width: 4, height: 2 },
+};
+
+test("a preview alone switches to the structured form and round-trips", () => {
+  const content = { text: "https://example.com/a", attachments: [], preview };
+  const bytes = encodeContent(content);
+  assert.equal(bytes[0], 0x01);
+  assert.deepEqual(decodeContent(bytes), content);
+});
+
+test("a preview is rebuilt, not passed through", () => {
+  assert.deepEqual(toLinkPreview({ ...preview, extra: 1, description: 5, siteName: null }), {
+    url: preview.url,
+    title: preview.title,
+    image: preview.image,
+  });
+  for (const image of [{ id: 1 }, { ...preview.image, mediaType: "image/svg+xml" }]) {
+    assert.equal(toLinkPreview({ ...preview, image })?.image, undefined);
+  }
+});
+
+test("preview strings are capped and stripped of controls and bidi marks", () => {
+  const out = toLinkPreview({
+    ...preview,
+    title: `a\u202e\u2066b\u0007\n c${"x".repeat(500)}`,
+    description: "d".repeat(999),
+    siteName: "s".repeat(999),
+  });
+  assert.ok(out);
+  assert.ok(out.title.startsWith("ab cxxx"));
+  assert.equal(out.title.length, 200);
+  assert.equal(out.description?.length, 300);
+  assert.equal(out.siteName?.length, 80);
+  // Counted in characters, so an emoji is never cut in half.
+  assert.equal(toLinkPreview({ ...preview, title: "\u{1F600}".repeat(300) })?.title, "\u{1F600}".repeat(200));
+});
+
+test("a malformed preview is dropped and the message survives", () => {
+  for (const bad of [
+    "x",
+    null,
+    {},
+    { url: 5, title: "t" },
+    { url: "https://example.com/", title: "\u200b" },
+    { url: `https://example.com/${"a".repeat(2048)}`, title: "t" },
+  ]) {
+    assert.deepEqual(decodeContent(structured({ text: "hi", preview: bad })), {
+      text: "hi",
+      attachments: [],
+    });
+  }
 });

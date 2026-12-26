@@ -94,6 +94,25 @@ export type ReplyContext = {
 // a mention's clothes, and the server ignores the overflow anyway.
 export const MENTIONS_MAX = 20;
 
+/**
+ * What the sender's device read from the page behind a link, sealed with the
+ * message so that nobody else ever has to visit it for this.
+ *
+ * Additive like replyTo: an old client shows the text, link included. Every
+ * word of it is the sender's claim -- a modified client can say anything --
+ * so it is drawn only beside a link the text really contains, under the host
+ * that link really goes to (ui/link-preview.ts).
+ */
+export type LinkPreview = {
+  url: string;
+  title: string;
+  description?: string;
+  siteName?: string;
+  image?: AttachmentRef;
+};
+
+export const PREVIEW_URL_MAX = 2048;
+
 export type MessageContent = {
   text: string;
   attachments: AttachmentRef[];
@@ -106,6 +125,7 @@ export type MessageContent = {
    * only, because the server cannot read it there. Disclosed in docs/api.md.
    */
   mentions?: string[];
+  preview?: LinkPreview;
 };
 
 // ---------------------------------------------------------------------------
@@ -188,7 +208,8 @@ export function encodeContent(content: MessageContent): Uint8Array {
   if (
     content.attachments.length === 0 &&
     content.replyTo === undefined &&
-    mentions === undefined
+    mentions === undefined &&
+    content.preview === undefined
   ) {
     return new TextEncoder().encode(content.text);
   }
@@ -198,6 +219,7 @@ export function encodeContent(content: MessageContent): Uint8Array {
     attachments: content.attachments,
     ...(content.replyTo !== undefined && { replyTo: content.replyTo }),
     ...(mentions !== undefined && { mentions }),
+    ...(content.preview !== undefined && { preview: content.preview }),
   });
 
   const body = new TextEncoder().encode(json);
@@ -247,6 +269,7 @@ export function decodeContent(payload: Uint8Array): DecodedContent {
       attachments?: unknown;
       replyTo?: unknown;
       mentions?: unknown;
+      preview?: unknown;
       target?: unknown;
       emoji?: unknown;
     };
@@ -282,6 +305,8 @@ export function decodeContent(payload: Uint8Array): DecodedContent {
       ].slice(0, MENTIONS_MAX);
       if (mentions.length > 0) content.mentions = mentions;
     }
+    const preview = toLinkPreview(shape.preview);
+    if (preview) content.preview = preview;
     return content;
   } catch {
     return { text: "", attachments: [] };
@@ -327,6 +352,50 @@ function isReplyContext(value: unknown): value is ReplyContext {
     typeof ref["excerpt"] === "string" &&
     typeof ref["senderUserId"] === "string"
   );
+}
+
+// Characters that draw nothing or turn the reading order around. The two
+// joiners stay: emoji are built with them.
+const UNSHOWN =
+  /[\u0000-\u001F\u007F-\u009F\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu;
+
+/** One line of at most `max` characters, or undefined when nothing is left. */
+function previewText(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  // Bounded before the passes over it: the sender chooses the length.
+  const line = value
+    .slice(0, max * 4)
+    .replace(/\s+/gu, " ")
+    .replace(UNSHOWN, "")
+    .trim();
+  return Array.from(line).slice(0, max).join("").trim() || undefined;
+}
+
+const PREVIEW_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+/**
+ * Rebuilt field by field, for toAttachmentRef's reason. Null drops the
+ * preview and leaves the message; a bad picture or description drops only
+ * itself. Also run by the sender on what the shell fetched, so the caps are
+ * the same at both ends.
+ */
+export function toLinkPreview(value: unknown): LinkPreview | null {
+  if (typeof value !== "object" || value === null) return null;
+  const shape = value as Record<string, unknown>;
+
+  const url = shape["url"];
+  if (typeof url !== "string" || url.length > PREVIEW_URL_MAX) return null;
+  const title = previewText(shape["title"], 200);
+  if (title === undefined) return null;
+
+  const out: LinkPreview = { url, title };
+  const description = previewText(shape["description"], 300);
+  if (description !== undefined) out.description = description;
+  const siteName = previewText(shape["siteName"], 80);
+  if (siteName !== undefined) out.siteName = siteName;
+  const image = toAttachmentRef(shape["image"]);
+  if (image && PREVIEW_IMAGE_TYPES.includes(image.mediaType)) out.image = image;
+  return out;
 }
 
 // Standard base64, padded -- what crypto/blob.ts's toBase64 writes. A key,
