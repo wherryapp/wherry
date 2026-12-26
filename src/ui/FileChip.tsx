@@ -1,4 +1,5 @@
-// A non-image attachment in the timeline.
+// An attachment in the timeline that is neither shown nor played, or that
+// turned out not to be playable here.
 //
 // Purely presentational: Attachment.tsx owns the download, the decryption and
 // the cache, and hands the result here. That split is deliberate -- the
@@ -8,10 +9,13 @@
 //
 // The rule this file exists to keep: an attachment is DATA, never something
 // the app runs or renders as markup. A photo gets an `<img>` because an
-// `<img>` cannot execute; everything else gets a download link and nothing
-// more. No preview iframe, no PDF viewer, no `srcdoc` -- each of those hands
-// bytes the server has never seen (and cannot inspect, by design) to an
-// interpreter inside the app's own origin.
+// `<img>` cannot execute, and the listed video and audio types get a `<video>`
+// or `<audio>` on a blob URL for the same reason (MediaPlayer.tsx): the bytes
+// go to a decoder, nothing in them is read as a document or a script, and a
+// file that is not what it claims just fails to decode. Everything else gets a
+// download link and nothing more. No preview iframe, no PDF viewer, no
+// `srcdoc` -- each of those hands bytes the server has never seen (and cannot
+// inspect, by design) to an interpreter inside the app's own origin.
 
 import { DownloadIcon, FileIcon } from "./kit";
 import { displayFileName, isExecutable } from "./file-policy";

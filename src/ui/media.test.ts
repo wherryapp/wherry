@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { uploadName } from "./media";
+import { prepareForUpload, uploadName } from "./media";
 
 test("a file sent as picked keeps its name", () => {
   assert.equal(uploadName({ name: "report.pdf", type: "application/pdf" }, "application/pdf"), "report.pdf");
@@ -17,4 +17,12 @@ test("a re-encoded photo does not carry the original's name", () => {
 
 test("no name is no name, rather than an empty one", () => {
   assert.equal(uploadName({ name: "", type: "application/pdf" }, "application/pdf"), undefined);
+});
+
+test("a video is sent as picked, name and all, even where it cannot be measured", async () => {
+  // Node has no <video>, which is the case of a browser that cannot read one.
+  const file = new File([new Uint8Array([1, 2, 3])], "clip.mp4", { type: "video/mp4" });
+  const prepared = await prepareForUpload(file, 100);
+  assert.deepEqual(prepared, { bytes: new Uint8Array([1, 2, 3]), mediaType: "video/mp4" });
+  assert.equal(uploadName(file, "video/mp4"), "clip.mp4");
 });
