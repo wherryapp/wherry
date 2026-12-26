@@ -28,11 +28,16 @@
 // orientation is baked into the pixels, so a photo taken sideways is not
 // displayed sideways by whichever browser ignores the EXIF flag.
 
+import { playableMedia } from "./media-kind";
+
 /** The longest edge a photo is stored at. */
 const MAX_EDGE = 2048;
 
 /** JPEG quality. 0.82 is the usual point where artefacts stop being visible. */
 const QUALITY = 0.82;
+
+/** How long a video gets to say its size before it is sent without one. */
+const VIDEO_PROBE_MS = 4000;
 
 /** What a file is sent as when the browser cannot say what it is. */
 const UNKNOWN_FILE_TYPE = "application/octet-stream";
@@ -72,7 +77,8 @@ export type PrepareError = { kind: "unsupported" | "too-large"; message: string 
  * Prepares a picked file for upload.
  *
  * Images are re-encoded; anything else is passed through untouched, because
- * re-encoding a PDF is not a thing that means anything. `maxBytes` is the
+ * re-encoding a PDF is not a thing that means anything, and a video would take
+ * longer to transcode in a page than to send. `maxBytes` is the
  * caller's limit from the server, checked here so somebody learns their file
  * is too big before waiting for an upload to fail.
  */
@@ -84,9 +90,14 @@ export async function prepareForUpload(
     if (file.size > maxBytes) {
       return { kind: "too-large", message: "That file is too large to send." };
     }
+    // A video's size is measured, never changed, so that the receiver can
+    // reserve its box before the bytes arrive (media-kind.ts's videoBox).
+    const media = playableMedia(file.type, file.name);
+    const size = media?.kind === "video" ? await videoSize(file, media.type) : null;
     return {
       bytes: new Uint8Array(await file.arrayBuffer()),
       mediaType: file.type || UNKNOWN_FILE_TYPE,
+      ...(size ?? {}),
     };
   }
 
@@ -126,6 +137,50 @@ export async function prepareForUpload(
   }
 
   return chosen;
+}
+
+/**
+ * The pixel size of a video, from a detached element reading its metadata.
+ *
+ * Null when this browser cannot read it, or does not answer in time: like an
+ * image's, the dimensions are for the placeholder and never a precondition.
+ */
+async function videoSize(
+  file: File,
+  type: string,
+): Promise<{ width: number; height: number } | null> {
+  let url: string | null = null;
+  let video: HTMLVideoElement | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // A slice is a view, not a copy; it gives an untyped file its type.
+    url = URL.createObjectURL(file.slice(0, file.size, type));
+    const element = document.createElement("video");
+    video = element;
+    return await new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), VIDEO_PROBE_MS);
+      element.onloadedmetadata = () => {
+        const { videoWidth: width, videoHeight: height } = element;
+        resolve(width > 0 && height > 0 ? { width, height } : null);
+      };
+      element.onerror = () => resolve(null);
+      element.preload = "metadata";
+      element.muted = true;
+      element.src = url as string;
+      element.load();
+    });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (video) {
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute("src");
+      video.load();
+    }
+    if (url !== null) URL.revokeObjectURL(url);
+  }
 }
 
 /** A profile picture's stored edge. Drawn at 56px at the largest today, so

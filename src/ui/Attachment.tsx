@@ -11,6 +11,8 @@ import type { AttachmentRef } from "../api/payload";
 import { openAttachmentBytes } from "../crypto/blob";
 import { store } from "../store";
 import { FileChip } from "./FileChip";
+import { MediaPlayer } from "./MediaPlayer";
+import { playableMedia } from "./media-kind";
 import type { StoredBlob } from "../store/types";
 
 type Status =
@@ -48,6 +50,12 @@ export function Attachment({
    */
   const [attempt, setAttempt] = useState(0);
 
+  // Null for a photo, and for anything that does not play.
+  const media = attachment.mediaType.startsWith("image/")
+    ? null
+    : playableMedia(attachment.mediaType, attachment.name ?? "");
+  const mediaBlobType = media?.type;
+
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
@@ -63,7 +71,9 @@ export function Attachment({
       // A copy, because the object URL outlives this call and a view onto a
       // larger buffer would keep all of it alive.
       objectUrl = URL.createObjectURL(
-        new Blob([blob.bytes.slice()], { type: blob.mediaType }),
+        // A player gets the type from media-kind.ts's list, never the
+        // sender's own string.
+        new Blob([blob.bytes.slice()], { type: mediaBlobType ?? blob.mediaType }),
       );
       setStatus({ state: "ok", url: objectUrl });
     };
@@ -126,7 +136,7 @@ export function Attachment({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [attachment.id, attachment.mediaType, attempt]);
+  }, [attachment.id, attachment.mediaType, mediaBlobType, attempt]);
 
   // Hold the right shape while loading, so a timeline does not jump about as
   // images arrive. Falls back to a square when the sender's client did not say.
@@ -146,6 +156,22 @@ export function Attachment({
           setAttempt((n) => n + 1);
         }
       : undefined;
+
+  if (media) {
+    return (
+      <MediaPlayer
+        media={media}
+        attachmentId={attachment.id}
+        name={attachment.name}
+        byteSize={attachment.byteSize}
+        width={attachment.width}
+        height={attachment.height}
+        url={status.state === "ok" ? status.url : null}
+        note={fileNote(status.state)}
+        onRetry={retry}
+      />
+    );
+  }
 
   // Everything below this point is about reserving and filling a photo's box.
   // Anything else is a file chip, which has a fixed height and therefore none
