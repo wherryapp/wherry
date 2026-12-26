@@ -2,7 +2,7 @@
 // extracted from Chat.tsx as part of breaking that file up. Bubble is only
 // ever rendered by Timeline, so it stays in this file rather than getting
 // its own; the display helpers below it (eventText, the receipt labels,
-// time, highlightMentions) are likewise timeline-only and travel with it.
+// time) are likewise timeline-only and travel with it.
 
 import {
   useCallback,
@@ -34,6 +34,7 @@ import {
   type TimelineItem,
 } from "./hooks";
 import { memberName } from "./format";
+import { MessageText } from "./message-text";
 import { excerptOf, type EditDraft, type ReplyDraft } from "./drafts";
 import { unreadBoundary } from "./unread";
 import {
@@ -191,31 +192,6 @@ function time(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Wraps the @Name runs of the people a message actually names (its payload's
- * `mentions` list resolved to display names) -- a plain "@" in prose is left
- * alone, because only the sender's list says who was meant.
- */
-function highlightMentions(text: string, names: readonly string[]): ReactNode {
-  if (names.length === 0) return text;
-  const pattern = names.map((name) => `@${escapeRegex(name)}`).join("|");
-  const parts = text.split(new RegExp(`(${pattern})`, "g"));
-  if (parts.length === 1) return text;
-  return parts.map((part, index) =>
-    part.startsWith("@") && names.includes(part.slice(1)) ? (
-      <span key={index} className="rounded bg-black/10 px-0.5 font-semibold dark:bg-white/20">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
 }
 
 /** The fixed quick-react palette. A search-every-emoji picker is a
@@ -379,7 +355,8 @@ function Bubble({
     // A tap landing on a button (the quote block, or a button in the bar
     // itself) is that button's own action, not a toggle of the bar around
     // it -- jumping to a quoted message must not also pop its reactions.
-    if (event.target instanceof Element && event.target.closest("button")) {
+    // A link is the same: opening it must not also open the bar.
+    if (event.target instanceof Element && event.target.closest("button, a")) {
       return;
     }
     const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
@@ -389,7 +366,12 @@ function Bubble({
   const handlePointerCancel = (): void => {
     pointerStart.current = null;
   };
-  const handleContextMenu = (event: { preventDefault: () => void }): void => {
+  const handleContextMenu = (event: {
+    preventDefault: () => void;
+    target: EventTarget | null;
+  }): void => {
+    // Over a link the browser's own menu stays: it is where "Copy link" is.
+    if (event.target instanceof Element && event.target.closest("a")) return;
     event.preventDefault();
     onPress?.();
   };
@@ -596,10 +578,10 @@ function Bubble({
             )}
             {(marks?.editedText ?? content.text).length > 0 && (
               <span className="whitespace-pre-wrap wrap-anywhere text-sm">
-                {highlightMentions(
-                  marks?.editedText ?? content.text,
-                  mentionNames ?? [],
-                )}
+                <MessageText
+                  text={marks?.editedText ?? content.text}
+                  mentionNames={mentionNames}
+                />
               </span>
             )}
           </>
