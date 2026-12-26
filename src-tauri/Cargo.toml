@@ -45,6 +45,22 @@ tauri-plugin-notification = "2"
 # this to have anywhere to send people. Registration only, like the rest.
 tauri-plugin-opener = "2"
 
+# Link previews (src/link_preview.rs): the sender's device fetches the page,
+# on every platform, so these are not in a target table. reqwest is the
+# version tauri and the updater already bring; `rustls-no-provider` and a
+# TLS configuration built in the module (ring, Mozilla's roots compiled in),
+# never native-tls, since a second OpenSSL beside libwebrtc's BoringSSL
+# crashes on Linux. No other reqwest feature is switched on: features unify,
+# and `gzip` would change what the updater receives, so the module inflates
+# with flate2 itself.
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+url = "2"
+encoding_rs = "0.8"
+flate2 = "1"
+base64 = "0.22"
+
 # The phone shells' native plugins, in-repo under plugins/ (one directory per
 # concern, so parallel work never shares a plugin). THE one mobile table:
 # a later plugin adds its line here rather than opening a second table with
