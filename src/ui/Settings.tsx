@@ -33,6 +33,7 @@ import {
   type AttachmentUsage,
 } from "../api/client";
 import { markAvatarHue, markAvatarKey, type StoredSession } from "../api/session";
+import { SHELL } from "../api/shell";
 import {
   changePasswordWithRewrap,
   regenerateRecoveryCode,
@@ -725,22 +726,26 @@ export function Settings({
           </PanelSection>
         )}
 
-        <PanelSection title="Appearance" description="On this device.">
-          <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-200">
-            Theme
-            <Select
-              value={theme}
-              onChange={(e) => chooseTheme(parseChoice(e.target.value))}
-              className="py-1 text-sm"
-            >
-              {THEME_CHOICES.map((choice) => (
-                <option key={choice} value={choice}>
-                  {THEME_LABELS[choice]}
-                </option>
-              ))}
-            </Select>
-          </label>
-        </PanelSection>
+        {/* Not in the phone shells: their status bar follows the phone's own
+            setting, so a forced theme could leave the clock unreadable. */}
+        {SHELL !== "ios" && SHELL !== "android" && (
+          <PanelSection title="Appearance" description="On this device.">
+            <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-200">
+              Theme
+              <Select
+                value={theme}
+                onChange={(e) => chooseTheme(parseChoice(e.target.value))}
+                className="py-1 text-sm"
+              >
+                {THEME_CHOICES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {THEME_LABELS[choice]}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </PanelSection>
+        )}
 
         <PanelSection
           title="Read receipts"
