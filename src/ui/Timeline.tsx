@@ -36,6 +36,12 @@ import {
 import { memberName } from "./format";
 import { MessageText } from "./message-text";
 import { copyText } from "./clipboard";
+import { EmojiPicker } from "./EmojiPicker";
+import {
+  isQuickReaction,
+  QUICK_REACTIONS,
+  WIDE_ONLY_REACTIONS,
+} from "./quick-reactions";
 import { excerptOf, type EditDraft, type ReplyDraft } from "./drafts";
 import { unreadBoundary } from "./unread";
 import {
@@ -49,6 +55,8 @@ import {
   CopyIcon,
   PencilIcon,
   PinIcon,
+  PlusIcon,
+  Popover,
   ReplyIcon,
   TrashIcon,
   useConfirm,
@@ -197,11 +205,6 @@ function time(iso: string): string {
   });
 }
 
-/** The fixed quick-react palette. A search-every-emoji picker is a
- *  dependency and a design problem for another day; six cover the register
- *  the messengers people know converge on. */
-const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
-
 /** Which emoji this user currently has on a message, if any. One per
  *  person by construction: per (target, reactor) the latest op wins. */
 function myReaction(
@@ -305,6 +308,8 @@ function Bubble({
         onReact: (emoji: string | null) => void;
         /** This user's current reaction, so the bar can show the toggle. */
         current: string | null;
+        /** Opens the full picker, placed by the button pressed. */
+        onMore: (anchor: HTMLElement) => void;
         onReply?: (() => void) | undefined;
         onEdit?: (() => void) | undefined;
         onDelete?: (() => void) | undefined;
@@ -427,7 +432,11 @@ function Bubble({
       >
       {(actions || copy) && !retracted && (
         <div
-          className={`absolute -top-4 z-10 flex items-center gap-0.5 rounded-full border border-neutral-200 bg-white px-1 py-0.5 shadow-sm transition-opacity dark:border-neutral-700 dark:bg-neutral-800 ${
+          // Hung by its bottom edge so that, if it ever wraps (a large text
+          // size on a small phone), it grows away from the message rather
+          // than over it. w-max, or the narrow wrapper would wrap it at the
+          // width of the bubble.
+          className={`absolute bottom-[calc(100%-0.875rem)] z-10 flex w-max max-w-[calc(100vw-2rem)] flex-wrap items-center gap-0.5 rounded-2xl border border-neutral-200 bg-white px-1 py-0.5 shadow-sm transition-opacity dark:border-neutral-700 dark:bg-neutral-800 ${
             // pointer-events-none and -auto must never both be present: they
             // tie at equal specificity, and whichever Tailwind happens to
             // emit later in the stylesheet wins regardless of which one this
@@ -454,12 +463,37 @@ function Bubble({
               className={`rounded-full px-1 py-0.5 text-sm transition-transform hover:bg-neutral-100 motion-safe:hover:scale-125 dark:hover:bg-neutral-700 ${
                 actions.current === emoji
                   ? "bg-accent-50 dark:bg-neutral-700"
-                  : ""
+                  : // Under 400px the whole bar does not fit; these are still
+                    // behind "+". The one you have stays, to be taken off.
+                    WIDE_ONLY_REACTIONS.has(emoji)
+                    ? "max-[400px]:hidden"
+                    : ""
               }`}
             >
               {emoji}
             </button>
           ))}
+          {actions?.current != null && !isQuickReaction(actions.current) && (
+            <button
+              type="button"
+              aria-label={`Remove your ${actions.current} reaction`}
+              onClick={() => actions.onReact(null)}
+              className="rounded-full bg-accent-50 px-1 py-0.5 text-sm hover:bg-neutral-100 dark:bg-neutral-700"
+            >
+              {actions.current}
+            </button>
+          )}
+          {actions && (
+            <button
+              type="button"
+              onClick={(event) => actions.onMore(event.currentTarget)}
+              aria-label="More reactions"
+              aria-haspopup="dialog"
+              className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+            >
+              <PlusIcon className="h-4 w-4" />
+            </button>
+          )}
           {copy && (
             <button
               type="button"
@@ -832,6 +866,15 @@ export function Timeline({
   // another's timeline.
   const [viewing, setViewing] = useState<AttachmentRef | null>(null);
   useEffect(() => setViewing(null), [conversationId]);
+
+  // The message the full emoji picker is open for. Held here rather than in
+  // the bubble: a sheet inside the bubble would be inside its press handlers,
+  // and inside the bar's opacity.
+  const [picking, setPicking] = useState<{
+    messageId: string;
+    anchor: HTMLElement;
+  } | null>(null);
+  useEffect(() => setPicking(null), [conversationId]);
 
   // A line saying an action from the message bar did not take: a reaction
   // or a delete that could not be queued, a pin or a moderator removal the
@@ -1488,6 +1531,20 @@ export function Timeline({
     return null;
   }, [items, session.user.id]);
 
+  // Read from the live items, so the picker shows the reaction as it is now
+  // and goes away with a message that was deleted under it.
+  const picked =
+    picking === null
+      ? undefined
+      : items.find(
+          (item) =>
+            item.kind === "sent" &&
+            item.message.messageId === picking.messageId &&
+            !item.marks?.retracted,
+        );
+  const pickedReaction =
+    picked?.kind === "sent" ? myReaction(picked.marks, session.user.id) : null;
+
   /**
    * Slots the divider in above the row it belongs to. flatMap rather than a
    * wrapping Fragment so both stay ordinary keyed siblings -- the divider
@@ -1657,6 +1714,8 @@ export function Timeline({
                   onReact: (emoji) =>
                     sendReaction(item.message.messageId, emoji),
                   current: myReaction(item.marks, session.user.id),
+                  onMore: (anchor) =>
+                    setPicking({ messageId: item.message.messageId, anchor }),
                   // Replying quotes the content, so there is nothing to
                   // reply to on a placeholder or a still-sealed message.
                   onReply:
@@ -1779,6 +1838,24 @@ export function Timeline({
         {copiedId === null ? "" : "Message copied"}
       </span>
       {confirmDialog}
+      {picked && picking && (
+        <Popover
+          anchor={picking.anchor}
+          onClose={() => setPicking(null)}
+          label="React with an emoji"
+        >
+          <EmojiPicker
+            current={pickedReaction}
+            onPick={(emoji) => {
+              setPicking(null);
+              sendReaction(
+                picking.messageId,
+                emoji === pickedReaction ? null : emoji,
+              );
+            }}
+          />
+        </Popover>
+      )}
       {viewing && (
         <PhotoViewer
           attachment={viewing}
