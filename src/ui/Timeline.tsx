@@ -35,6 +35,7 @@ import {
 } from "./hooks";
 import { memberName } from "./format";
 import { MessageText } from "./message-text";
+import { copyText } from "./clipboard";
 import { excerptOf, type EditDraft, type ReplyDraft } from "./drafts";
 import { unreadBoundary } from "./unread";
 import {
@@ -44,6 +45,8 @@ import {
   type AnchorState,
 } from "./anchor";
 import {
+  CheckIcon,
+  CopyIcon,
   PencilIcon,
   PinIcon,
   ReplyIcon,
@@ -248,6 +251,8 @@ function Bubble({
   mentionNames,
   onOpenAttachment,
   onSenderPress,
+  onCopy,
+  copied = false,
 }: {
   mine: boolean;
   /**
@@ -309,6 +314,13 @@ function Bubble({
     | undefined;
   actionsShown?: boolean;
   /**
+   * Copies the message's text as shown. Apart from `actions`, which are all
+   * sends: somebody who may not post can still copy.
+   */
+  onCopy?: ((text: string) => void) | undefined;
+  /** The text was just copied: the button shows a tick. */
+  copied?: boolean;
+  /**
    * Called on a qualifying tap or right-click -- the caller decides what
    * "press" means (Timeline toggles `actionsShown` for this message id).
    * Bubble owns the tap-vs-scroll disambiguation itself because it is the
@@ -338,6 +350,12 @@ function Bubble({
 }) {
   const retracted = marks?.retracted === true;
   const edited = !retracted && marks?.editedText !== undefined;
+  // What Copy takes: the words on screen, the newest edit included.
+  const shownText =
+    content !== null && content !== "unsupported"
+      ? (marks?.editedText ?? content.text)
+      : "";
+  const copy = !retracted && shownText !== "" ? onCopy : undefined;
 
   const pointerStart = useRef<{ x: number; y: number; at: number } | null>(
     null,
@@ -407,7 +425,7 @@ function Bubble({
             }
           : {})}
       >
-      {actions && !retracted && (
+      {(actions || copy) && !retracted && (
         <div
           className={`absolute -top-4 z-10 flex items-center gap-0.5 rounded-full border border-neutral-200 bg-white px-1 py-0.5 shadow-sm transition-opacity dark:border-neutral-700 dark:bg-neutral-800 ${
             // pointer-events-none and -auto must never both be present: they
@@ -425,7 +443,7 @@ function Bubble({
               : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
           } ${mine ? "right-2" : "left-2"}`}
         >
-          {QUICK_REACTIONS.map((emoji) => (
+          {actions && QUICK_REACTIONS.map((emoji) => (
             <button
               key={emoji}
               type="button"
@@ -442,7 +460,21 @@ function Bubble({
               {emoji}
             </button>
           ))}
-          {actions.onReply && (
+          {copy && (
+            <button
+              type="button"
+              onClick={() => copy(shownText)}
+              aria-label="Copy text"
+              className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+            >
+              {copied ? (
+                <CheckIcon className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <CopyIcon className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          {actions?.onReply && (
             <button
               type="button"
               onClick={actions.onReply}
@@ -452,7 +484,7 @@ function Bubble({
               <ReplyIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onEdit && (
+          {actions?.onEdit && (
             <button
               type="button"
               onClick={actions.onEdit}
@@ -462,7 +494,7 @@ function Bubble({
               <PencilIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onPin && (
+          {actions?.onPin && (
             <button
               type="button"
               onClick={actions.onPin}
@@ -472,7 +504,7 @@ function Bubble({
               <PinIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onDelete && (
+          {actions?.onDelete && (
             <button
               type="button"
               onClick={actions.onDelete}
@@ -654,6 +686,9 @@ function UnreadDivider({ count, capped }: { count: number; capped: boolean }) {
   );
 }
 
+/** How long the Copy button shows its tick. */
+const COPIED_MS = 1_500;
+
 /** How long a failed-action line stays up. */
 const ACTION_ERROR_MS = 5_000;
 
@@ -819,6 +854,22 @@ export function Timeline({
   const actionFailed = (what: string) => (caught: unknown) => {
     console.warn(`${what} failed`, caught);
     setActionFailure({ conversationId, text: `Couldn't ${what}. Try again.` });
+  };
+
+  // Which message's Copy button shows a tick, and what a screen reader hears.
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (copiedId === null) return;
+    const timer = setTimeout(() => setCopiedId(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copiedId]);
+
+  /** Not async: the clipboard write has to start inside the click. */
+  const copyMessage = (messageId: string, text: string): void => {
+    void copyText(text).then((ok) => {
+      if (ok) setCopiedId(messageId);
+      else actionFailed("copy the message")(new Error("clipboard refused"));
+    });
   };
 
   /**
@@ -1646,8 +1697,16 @@ export function Timeline({
                     : undefined,
                 } : undefined}
                 actionsShown={actionsFor === item.message.messageId}
+                onCopy={(text) => copyMessage(item.message.messageId, text)}
+                copied={copiedId === item.message.messageId}
                 onPress={
-                  item.marks?.retracted || !canPost
+                  // Without the right to post, the bar holds only Copy, so
+                  // there is nothing to open on a message with no words.
+                  item.marks?.retracted ||
+                  (!canPost &&
+                    (content === null ||
+                      content === "unsupported" ||
+                      (item.marks?.editedText ?? content.text) === ""))
                     ? undefined
                     : () =>
                         setActionsFor((current) =>
@@ -1714,6 +1773,11 @@ export function Timeline({
           {actionError}
         </div>
       )}
+      {/* Always present: a live region added along with its words is not
+          announced. */}
+      <span role="status" className="sr-only">
+        {copiedId === null ? "" : "Message copied"}
+      </span>
       {confirmDialog}
       {viewing && (
         <PhotoViewer
