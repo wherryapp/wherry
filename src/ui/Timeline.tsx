@@ -2,7 +2,7 @@
 // extracted from Chat.tsx as part of breaking that file up. Bubble is only
 // ever rendered by Timeline, so it stays in this file rather than getting
 // its own; the display helpers below it (eventText, the receipt labels,
-// time, highlightMentions) are likewise timeline-only and travel with it.
+// time) are likewise timeline-only and travel with it.
 
 import {
   useCallback,
@@ -34,6 +34,14 @@ import {
   type TimelineItem,
 } from "./hooks";
 import { memberName } from "./format";
+import { MessageText } from "./message-text";
+import { copyText } from "./clipboard";
+import { EmojiPicker } from "./EmojiPicker";
+import {
+  isQuickReaction,
+  QUICK_REACTIONS,
+  WIDE_ONLY_REACTIONS,
+} from "./quick-reactions";
 import { excerptOf, type EditDraft, type ReplyDraft } from "./drafts";
 import { unreadBoundary } from "./unread";
 import {
@@ -43,8 +51,12 @@ import {
   type AnchorState,
 } from "./anchor";
 import {
+  CheckIcon,
+  CopyIcon,
   PencilIcon,
   PinIcon,
+  PlusIcon,
+  Popover,
   ReplyIcon,
   TrashIcon,
   useConfirm,
@@ -193,36 +205,6 @@ function time(iso: string): string {
   });
 }
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Wraps the @Name runs of the people a message actually names (its payload's
- * `mentions` list resolved to display names) -- a plain "@" in prose is left
- * alone, because only the sender's list says who was meant.
- */
-function highlightMentions(text: string, names: readonly string[]): ReactNode {
-  if (names.length === 0) return text;
-  const pattern = names.map((name) => `@${escapeRegex(name)}`).join("|");
-  const parts = text.split(new RegExp(`(${pattern})`, "g"));
-  if (parts.length === 1) return text;
-  return parts.map((part, index) =>
-    part.startsWith("@") && names.includes(part.slice(1)) ? (
-      <span key={index} className="rounded bg-black/10 px-0.5 font-semibold dark:bg-white/20">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
-}
-
-/** The fixed quick-react palette. A search-every-emoji picker is a
- *  dependency and a design problem for another day; six cover the register
- *  the messengers people know converge on. */
-const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
-
 /** Which emoji this user currently has on a message, if any. One per
  *  person by construction: per (target, reactor) the latest op wins. */
 function myReaction(
@@ -272,6 +254,8 @@ function Bubble({
   mentionNames,
   onOpenAttachment,
   onSenderPress,
+  onCopy,
+  copied = false,
 }: {
   mine: boolean;
   /**
@@ -324,6 +308,8 @@ function Bubble({
         onReact: (emoji: string | null) => void;
         /** This user's current reaction, so the bar can show the toggle. */
         current: string | null;
+        /** Opens the full picker, placed by the button pressed. */
+        onMore: (anchor: HTMLElement) => void;
         onReply?: (() => void) | undefined;
         onEdit?: (() => void) | undefined;
         onDelete?: (() => void) | undefined;
@@ -332,6 +318,13 @@ function Bubble({
       }
     | undefined;
   actionsShown?: boolean;
+  /**
+   * Copies the message's text as shown. Apart from `actions`, which are all
+   * sends: somebody who may not post can still copy.
+   */
+  onCopy?: ((text: string) => void) | undefined;
+  /** The text was just copied: the button shows a tick. */
+  copied?: boolean;
   /**
    * Called on a qualifying tap or right-click -- the caller decides what
    * "press" means (Timeline toggles `actionsShown` for this message id).
@@ -362,6 +355,12 @@ function Bubble({
 }) {
   const retracted = marks?.retracted === true;
   const edited = !retracted && marks?.editedText !== undefined;
+  // What Copy takes: the words on screen, the newest edit included.
+  const shownText =
+    content !== null && content !== "unsupported"
+      ? (marks?.editedText ?? content.text)
+      : "";
+  const copy = !retracted && shownText !== "" ? onCopy : undefined;
 
   const pointerStart = useRef<{ x: number; y: number; at: number } | null>(
     null,
@@ -379,7 +378,8 @@ function Bubble({
     // A tap landing on a button (the quote block, or a button in the bar
     // itself) is that button's own action, not a toggle of the bar around
     // it -- jumping to a quoted message must not also pop its reactions.
-    if (event.target instanceof Element && event.target.closest("button")) {
+    // A link is the same: opening it must not also open the bar.
+    if (event.target instanceof Element && event.target.closest("button, a")) {
       return;
     }
     const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
@@ -389,7 +389,12 @@ function Bubble({
   const handlePointerCancel = (): void => {
     pointerStart.current = null;
   };
-  const handleContextMenu = (event: { preventDefault: () => void }): void => {
+  const handleContextMenu = (event: {
+    preventDefault: () => void;
+    target: EventTarget | null;
+  }): void => {
+    // Over a link the browser's own menu stays: it is where "Copy link" is.
+    if (event.target instanceof Element && event.target.closest("a")) return;
     event.preventDefault();
     onPress?.();
   };
@@ -425,9 +430,13 @@ function Bubble({
             }
           : {})}
       >
-      {actions && !retracted && (
+      {(actions || copy) && !retracted && (
         <div
-          className={`absolute -top-4 z-10 flex items-center gap-0.5 rounded-full border border-neutral-200 bg-white px-1 py-0.5 shadow-sm transition-opacity dark:border-neutral-700 dark:bg-neutral-800 ${
+          // Hung by its bottom edge so that, if it ever wraps (a large text
+          // size on a small phone), it grows away from the message rather
+          // than over it. w-max, or the narrow wrapper would wrap it at the
+          // width of the bubble.
+          className={`absolute bottom-[calc(100%-0.875rem)] z-10 flex w-max max-w-[calc(100vw-2rem)] flex-wrap items-center gap-0.5 rounded-2xl border border-neutral-200 bg-white px-1 py-0.5 shadow-sm transition-opacity dark:border-neutral-700 dark:bg-neutral-800 ${
             // pointer-events-none and -auto must never both be present: they
             // tie at equal specificity, and whichever Tailwind happens to
             // emit later in the stylesheet wins regardless of which one this
@@ -443,7 +452,7 @@ function Bubble({
               : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
           } ${mine ? "right-2" : "left-2"}`}
         >
-          {QUICK_REACTIONS.map((emoji) => (
+          {actions && QUICK_REACTIONS.map((emoji) => (
             <button
               key={emoji}
               type="button"
@@ -454,13 +463,52 @@ function Bubble({
               className={`rounded-full px-1 py-0.5 text-sm transition-transform hover:bg-neutral-100 motion-safe:hover:scale-125 dark:hover:bg-neutral-700 ${
                 actions.current === emoji
                   ? "bg-accent-50 dark:bg-neutral-700"
-                  : ""
+                  : // Under 400px the whole bar does not fit; these are still
+                    // behind "+". The one you have stays, to be taken off.
+                    WIDE_ONLY_REACTIONS.has(emoji)
+                    ? "max-[400px]:hidden"
+                    : ""
               }`}
             >
               {emoji}
             </button>
           ))}
-          {actions.onReply && (
+          {actions?.current != null && !isQuickReaction(actions.current) && (
+            <button
+              type="button"
+              aria-label={`Remove your ${actions.current} reaction`}
+              onClick={() => actions.onReact(null)}
+              className="rounded-full bg-accent-50 px-1 py-0.5 text-sm hover:bg-neutral-100 dark:bg-neutral-700"
+            >
+              {actions.current}
+            </button>
+          )}
+          {actions && (
+            <button
+              type="button"
+              onClick={(event) => actions.onMore(event.currentTarget)}
+              aria-label="More reactions"
+              aria-haspopup="dialog"
+              className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+            >
+              <PlusIcon className="h-4 w-4" />
+            </button>
+          )}
+          {copy && (
+            <button
+              type="button"
+              onClick={() => copy(shownText)}
+              aria-label="Copy text"
+              className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+            >
+              {copied ? (
+                <CheckIcon className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <CopyIcon className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          {actions?.onReply && (
             <button
               type="button"
               onClick={actions.onReply}
@@ -470,7 +518,7 @@ function Bubble({
               <ReplyIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onEdit && (
+          {actions?.onEdit && (
             <button
               type="button"
               onClick={actions.onEdit}
@@ -480,7 +528,7 @@ function Bubble({
               <PencilIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onPin && (
+          {actions?.onPin && (
             <button
               type="button"
               onClick={actions.onPin}
@@ -490,7 +538,7 @@ function Bubble({
               <PinIcon className="h-4 w-4" />
             </button>
           )}
-          {actions.onDelete && (
+          {actions?.onDelete && (
             <button
               type="button"
               onClick={actions.onDelete}
@@ -596,10 +644,10 @@ function Bubble({
             )}
             {(marks?.editedText ?? content.text).length > 0 && (
               <span className="whitespace-pre-wrap wrap-anywhere text-sm">
-                {highlightMentions(
-                  marks?.editedText ?? content.text,
-                  mentionNames ?? [],
-                )}
+                <MessageText
+                  text={marks?.editedText ?? content.text}
+                  mentionNames={mentionNames}
+                />
               </span>
             )}
           </>
@@ -671,6 +719,9 @@ function UnreadDivider({ count, capped }: { count: number; capped: boolean }) {
     </div>
   );
 }
+
+/** How long the Copy button shows its tick. */
+const COPIED_MS = 1_500;
 
 /** How long a failed-action line stays up. */
 const ACTION_ERROR_MS = 5_000;
@@ -816,6 +867,15 @@ export function Timeline({
   const [viewing, setViewing] = useState<AttachmentRef | null>(null);
   useEffect(() => setViewing(null), [conversationId]);
 
+  // The message the full emoji picker is open for. Held here rather than in
+  // the bubble: a sheet inside the bubble would be inside its press handlers,
+  // and inside the bar's opacity.
+  const [picking, setPicking] = useState<{
+    messageId: string;
+    anchor: HTMLElement;
+  } | null>(null);
+  useEffect(() => setPicking(null), [conversationId]);
+
   // A line saying an action from the message bar did not take: a reaction
   // or a delete that could not be queued, a pin or a moderator removal the
   // server refused. Each used to fail into the console only, so the tap
@@ -837,6 +897,22 @@ export function Timeline({
   const actionFailed = (what: string) => (caught: unknown) => {
     console.warn(`${what} failed`, caught);
     setActionFailure({ conversationId, text: `Couldn't ${what}. Try again.` });
+  };
+
+  // Which message's Copy button shows a tick, and what a screen reader hears.
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (copiedId === null) return;
+    const timer = setTimeout(() => setCopiedId(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copiedId]);
+
+  /** Not async: the clipboard write has to start inside the click. */
+  const copyMessage = (messageId: string, text: string): void => {
+    void copyText(text).then((ok) => {
+      if (ok) setCopiedId(messageId);
+      else actionFailed("copy the message")(new Error("clipboard refused"));
+    });
   };
 
   /**
@@ -1455,6 +1531,20 @@ export function Timeline({
     return null;
   }, [items, session.user.id]);
 
+  // Read from the live items, so the picker shows the reaction as it is now
+  // and goes away with a message that was deleted under it.
+  const picked =
+    picking === null
+      ? undefined
+      : items.find(
+          (item) =>
+            item.kind === "sent" &&
+            item.message.messageId === picking.messageId &&
+            !item.marks?.retracted,
+        );
+  const pickedReaction =
+    picked?.kind === "sent" ? myReaction(picked.marks, session.user.id) : null;
+
   /**
    * Slots the divider in above the row it belongs to. flatMap rather than a
    * wrapping Fragment so both stay ordinary keyed siblings -- the divider
@@ -1624,6 +1714,8 @@ export function Timeline({
                   onReact: (emoji) =>
                     sendReaction(item.message.messageId, emoji),
                   current: myReaction(item.marks, session.user.id),
+                  onMore: (anchor) =>
+                    setPicking({ messageId: item.message.messageId, anchor }),
                   // Replying quotes the content, so there is nothing to
                   // reply to on a placeholder or a still-sealed message.
                   onReply:
@@ -1664,8 +1756,16 @@ export function Timeline({
                     : undefined,
                 } : undefined}
                 actionsShown={actionsFor === item.message.messageId}
+                onCopy={(text) => copyMessage(item.message.messageId, text)}
+                copied={copiedId === item.message.messageId}
                 onPress={
-                  item.marks?.retracted || !canPost
+                  // Without the right to post, the bar holds only Copy, so
+                  // there is nothing to open on a message with no words.
+                  item.marks?.retracted ||
+                  (!canPost &&
+                    (content === null ||
+                      content === "unsupported" ||
+                      (item.marks?.editedText ?? content.text) === ""))
                     ? undefined
                     : () =>
                         setActionsFor((current) =>
@@ -1732,7 +1832,30 @@ export function Timeline({
           {actionError}
         </div>
       )}
+      {/* Always present: a live region added along with its words is not
+          announced. */}
+      <span role="status" className="sr-only">
+        {copiedId === null ? "" : "Message copied"}
+      </span>
       {confirmDialog}
+      {picked && picking && (
+        <Popover
+          anchor={picking.anchor}
+          onClose={() => setPicking(null)}
+          label="React with an emoji"
+        >
+          <EmojiPicker
+            current={pickedReaction}
+            onPick={(emoji) => {
+              setPicking(null);
+              sendReaction(
+                picking.messageId,
+                emoji === pickedReaction ? null : emoji,
+              );
+            }}
+          />
+        </Popover>
+      )}
       {viewing && (
         <PhotoViewer
           attachment={viewing}
