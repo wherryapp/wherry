@@ -10,7 +10,13 @@ import {
   type ClipboardEvent,
   type FormEvent,
 } from "react";
-import { encodeContent, encodeOp, type AttachmentRef } from "../api/payload";
+import {
+  encodeContent,
+  encodeOp,
+  type AttachmentRef,
+  type LinkPreview,
+  type MessageContent,
+} from "../api/payload";
 import { prepareForUpload, uploadName } from "./media";
 import { ApiError, fetchAttachmentUsage, uploadAttachment } from "../api/client";
 import { e2e } from "../crypto";
@@ -45,6 +51,9 @@ import {
 } from "./kit";
 import { useCanDropFiles } from "./viewport";
 import { WidgetBar } from "./widgets/WidgetBar";
+import { PREVIEW_PAYLOAD_MAX } from "./link-preview";
+import { DraftPreviewBar } from "./LinkPreviewCard";
+import { useDraftPreview, type DraftPreview } from "./useDraftPreview";
 
 type Pending = {
   file: File;
@@ -151,6 +160,8 @@ export function Composer({
     () => new Set(gifsEnabled ? ["gif"] : []),
     [gifsEnabled],
   );
+
+  const linkPreview = useDraftPreview(text, editing);
 
   // The @-token being typed at the caret, or null. Suggestion picks insert
   // "@Name " and remember name -> id here; at send time only the names still
@@ -426,6 +437,50 @@ export function Composer({
     el.focus({ preventScroll: true });
   }
 
+  /**
+   * The draft's preview with its picture uploaded, sealed as any attachment
+   * is. A picture that will not upload is left off: the message is what was
+   * asked for, and it must not fail over a thumbnail.
+   */
+  async function uploadPreview(
+    draft: DraftPreview,
+    maxBytes: number,
+  ): Promise<LinkPreview> {
+    const { preview, picture } = draft;
+    if (!picture || picture.bytes.byteLength > maxBytes) return preview;
+    try {
+      const sealed =
+        e2e.handshake && !publicChannel ? await encryptBlob(picture.bytes) : null;
+      const uploaded = await uploadAttachment(
+        conversationId,
+        sealed ? sealed.ciphertext : picture.bytes,
+      );
+      // The sender's own copy, for the reason the attachment loop keeps one.
+      try {
+        await store.putBlob(uploaded.id, {
+          state: "ok",
+          mediaType: picture.mediaType,
+          bytes: picture.bytes,
+        });
+      } catch {
+        // Costs a re-download.
+      }
+      return {
+        ...preview,
+        image: {
+          id: uploaded.id,
+          mediaType: picture.mediaType,
+          byteSize: uploaded.byteSize,
+          ...(picture.width ? { width: picture.width } : {}),
+          ...(picture.height ? { height: picture.height } : {}),
+          ...(sealed ? sealed.ref : {}),
+        },
+      };
+    } catch {
+      return preview;
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     keepKeyboardOpen();
@@ -450,6 +505,9 @@ export function Composer({
     }
 
     if (trimmed.length === 0 && pending.length === 0) return;
+
+    // Whatever is ready now. A preview still being fetched is not waited for.
+    const draftPreview = linkPreview.draft;
 
     setBusy(true);
     setError(null);
@@ -579,10 +637,15 @@ export function Composer({
         }
       }
 
+      const preview = draftPreview
+        ? await uploadPreview(draftPreview, limits.maxBytes)
+        : undefined;
+
       // Cleared before the await, so typing the next message is never blocked
       // on the network. The message is durable in the outbox by the time this
       // resolves, and the engine owns delivering it.
       setText("");
+      linkPreview.reset();
       for (const item of pending) URL.revokeObjectURL(item.url);
       setPending([]);
       // Only while this is still the composer on screen: see `mounted`.
@@ -594,23 +657,25 @@ export function Composer({
         .map(([, userId]) => userId);
       mentionsPicked.current.clear();
 
-      await sync.enqueue(
-        conversationId,
-        encodeContent({
-          text: trimmed,
-          attachments,
-          ...(reply
-            ? {
-                replyTo: {
-                  messageId: reply.messageId,
-                  excerpt: reply.excerpt,
-                  senderUserId: reply.senderUserId,
-                },
-              }
-            : {}),
-          ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
-        }),
-      );
+      const content: MessageContent = {
+        text: trimmed,
+        attachments,
+        ...(reply
+          ? {
+              replyTo: {
+                messageId: reply.messageId,
+                excerpt: reply.excerpt,
+                senderUserId: reply.senderUserId,
+              },
+            }
+          : {}),
+        ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
+      };
+      let payload = encodeContent(preview ? { ...content, preview } : content);
+      if (preview && payload.byteLength > PREVIEW_PAYLOAD_MAX) {
+        payload = encodeContent(content);
+      }
+      await sync.enqueue(conversationId, payload);
     } catch (caught) {
       setError(
         caught instanceof ApiError
@@ -743,6 +808,16 @@ export function Composer({
               <XIcon className="h-4 w-4" />
             </IconButton>
           </div>
+        )}
+
+        {/* Under the reply bar, in the same slot. */}
+        {linkPreview.draft && (
+          <DraftPreviewBar
+            href={linkPreview.draft.preview.url}
+            title={linkPreview.draft.preview.title}
+            picture={linkPreview.draft.picture?.bytes ?? null}
+            onRemove={linkPreview.remove}
+          />
         )}
 
         {edit && (

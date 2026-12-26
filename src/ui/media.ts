@@ -79,6 +79,8 @@ export type PrepareError = { kind: "unsupported" | "too-large"; message: string 
 export async function prepareForUpload(
   file: File,
   maxBytes: number,
+  /** A link preview's picture is drawn small and asks for less. */
+  maxEdge: number = MAX_EDGE,
 ): Promise<PreparedFile | PrepareError> {
   if (!file.type.startsWith("image/")) {
     if (file.size > maxBytes) {
@@ -96,7 +98,7 @@ export async function prepareForUpload(
   // than after: this used to re-encode every GIF and then discard the result,
   // which is a full decode and JPEG pass spent on nothing.
   const keepOriginal = file.type === "image/gif";
-  const chosen = keepOriginal ? null : await reencode(file);
+  const chosen = keepOriginal ? null : await reencode(file, maxEdge);
 
   if (!chosen) {
     if (file.size > maxBytes) {
@@ -224,7 +226,10 @@ export async function prepareAvatar(
  * picked on a browser that cannot read one, which should not happen, since the
  * only platform that produces them can read them.
  */
-async function reencode(file: File): Promise<PreparedFile | null> {
+async function reencode(
+  file: File,
+  maxEdge: number,
+): Promise<PreparedFile | null> {
   try {
     // `imageOrientation: "from-image"` applies the EXIF rotation while
     // decoding, so the pixels come out the way up the photo was taken. Without
@@ -236,7 +241,7 @@ async function reencode(file: File): Promise<PreparedFile | null> {
 
     const scale = Math.min(
       1,
-      MAX_EDGE / Math.max(bitmap.width, bitmap.height),
+      maxEdge / Math.max(bitmap.width, bitmap.height),
     );
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));

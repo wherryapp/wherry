@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Attachment } from "./Attachment";
+import { LinkPreviewCard } from "./LinkPreviewCard";
 import { PhotoViewer } from "./PhotoViewer";
 import {
   encodeOp,
@@ -602,6 +603,11 @@ function Bubble({
                 )}
               </span>
             )}
+            <LinkPreviewCard
+              preview={content.preview}
+              text={marks?.editedText ?? content.text}
+              mine={mine}
+            />
           </>
         )}
         {(last || receipt) && (

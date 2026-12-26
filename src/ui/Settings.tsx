@@ -65,6 +65,12 @@ import { HuePicker } from "./HuePicker";
 import { RecoveryCodeScreen } from "./RecoveryCodeScreen";
 import { ShellLogSection } from "./ShellLogSection";
 import {
+  linkPreviewsEnabled,
+  setLinkPreviewsEnabled,
+  subscribeLinkPreviews,
+} from "./link-preview";
+import { useLinkPreviewSupported } from "./useDraftPreview";
+import {
   TEXT_SCALES,
   TEXT_SCALE_LABELS,
   applyTextScale,
@@ -182,6 +188,34 @@ function DiagnosticsSection() {
           Reset
         </Button>
       </div>
+    </PanelSection>
+  );
+}
+
+/** Only where the shell can make them; every client shows them regardless. */
+function LinkPreviewSection() {
+  const supported = useLinkPreviewSupported();
+  const enabled = useSyncExternalStore(
+    subscribeLinkPreviews,
+    linkPreviewsEnabled,
+    () => true,
+  );
+  if (!supported) return null;
+
+  return (
+    <PanelSection
+      title="Link previews"
+      description="When you send a link, this app fetches its title and picture and seals them in your message. The site sees a visit from this device; Wherry's server does not see the link."
+    >
+      <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-200">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={() => setLinkPreviewsEnabled(!enabled)}
+          className="h-4 w-4"
+        />
+        Make previews for links I send
+      </label>
     </PanelSection>
   );
 }
@@ -736,6 +770,8 @@ export function Settings({
         >
           <NotificationSetting />
         </PanelSection>
+
+        <LinkPreviewSection />
 
         {features.voice && (
           <PanelSection
