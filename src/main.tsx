@@ -12,6 +12,7 @@ import { guardStrayFileDrops } from "./ui/drop-guard";
 import { trackVisualViewport } from "./ui/viewport";
 import { lockPageZoom } from "./ui/zoom";
 import { restoreTextScale } from "./ui/text-scale";
+import { startTheme } from "./ui/theme";
 import { startIdleTracking } from "./sync/idle";
 import { probeNativeMedia } from "./voice/native-media";
 import { keepPageScheduled } from "./page-scheduling";
@@ -31,6 +32,10 @@ lockPageZoom();
 // would repaint the whole app one frame in, which on a phone reads as the
 // UI resizing itself every time it is opened. See ui/text-scale.ts.
 restoreTextScale();
+
+// The appearance choice. public/theme-boot.js has already put it on the
+// document; this adds the window's title bar and changes from other tabs.
+startTheme();
 
 // Idle detection starts with the page too: the five-minute clock it keeps
 // has to begin at the first input, not at the first render of some panel.

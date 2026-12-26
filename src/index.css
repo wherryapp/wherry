@@ -111,8 +111,32 @@
   }
 }
 
+/* `dark:` obeys the appearance setting (ui/theme.ts). A forced Dark matches
+   by attribute; otherwise the OS decides, unless Light is forced -- so with
+   no attribute at all, which is System and also any page whose script has
+   not run, this is Tailwind's default media variant. :where keeps the
+   specificity the default had, so which utility wins does not change. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:not([data-theme="light"], [data-theme="light"] *)) {
+      @slot;
+    }
+  }
+}
+
+/* color-scheme is what native form controls, scrollbars and the canvas
+   behind the app follow, so it has to follow the choice too. */
 :root {
   color-scheme: light dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 /* One focus treatment for everything keyboard-reachable. Inputs opt out in
@@ -192,10 +216,8 @@ body {
      rather than the page behind them -- otherwise the app looks like it is
      floating on a differently coloured sheet. */
   background: #ffffff;
-}
 
-@media (prefers-color-scheme: dark) {
-  #root {
+  @variant dark {
     background: #171717;
   }
 }

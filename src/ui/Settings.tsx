@@ -71,6 +71,14 @@ import {
   storedScale,
   type TextScale,
 } from "./text-scale";
+import {
+  THEME_CHOICES,
+  THEME_LABELS,
+  chooseTheme,
+  currentTheme,
+  parseChoice,
+  subscribeTheme,
+} from "./theme";
 import { VoiceSettings } from "./voice/VoiceSettings";
 import {
   Avatar,
@@ -216,6 +224,9 @@ export function Settings({
   // Device-local, so it is read from storage rather than from the account:
   // see ui/text-scale.ts for why text size is not an account setting.
   const [textScale, setTextScale] = useState<TextScale>(() => storedScale());
+  // Device-local too (ui/theme.ts), and subscribed rather than copied into
+  // state because another tab can change it while this screen is open.
+  const theme = useSyncExternalStore(subscribeTheme, currentTheme);
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarUrl = useAvatarUrl(session.user.id, avatarKey);
   const [receipts, setReceipts] = useState<boolean | null>(null);
@@ -713,6 +724,23 @@ export function Settings({
             </label>
           </PanelSection>
         )}
+
+        <PanelSection title="Appearance" description="On this device.">
+          <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-200">
+            Theme
+            <Select
+              value={theme}
+              onChange={(e) => chooseTheme(parseChoice(e.target.value))}
+              className="py-1 text-sm"
+            >
+              {THEME_CHOICES.map((choice) => (
+                <option key={choice} value={choice}>
+                  {THEME_LABELS[choice]}
+                </option>
+              ))}
+            </Select>
+          </label>
+        </PanelSection>
 
         <PanelSection
           title="Read receipts"

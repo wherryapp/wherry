@@ -31,7 +31,8 @@
 
     <!-- Paints the browser and status bar chrome to match the app, which is
          what stops an installed window looking like a web page in a frame.
-         Two, because the app follows the system light/dark setting. -->
+         Two, because System (the default) follows the OS; a forced Light or
+         Dark gives both the same colour (src/ui/theme.ts). -->
     <meta
       name="theme-color"
       content="#ffffff"
@@ -42,6 +43,9 @@
       content="#111111"
       media="(prefers-color-scheme: dark)"
     />
+    <!-- Before the first paint, and after the metas above, which it edits.
+         A file rather than inline: the shells' CSP refuses inline script. -->
+    <script src="/theme-boot.js"></script>
     <meta name="mobile-web-app-capable" content="yes" />
 
     <title>Wherry</title>
